@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.spatial import cKDTree
 
 from edgecem.mesh import FloatArray, Mesh, Port, grid_triangles, merge, stitch
 
@@ -20,6 +22,11 @@ def _grid(xs: FloatArray, ys: FloatArray) -> tuple[FloatArray, np.ndarray]:
     return v, grid_triangles(len(ys) - 1, len(xs) - 1)
 
 
+def _edges(triangles: np.ndarray) -> np.ndarray:
+    pairs = np.concatenate([triangles[:, [1, 2]], triangles[:, [2, 0]], triangles[:, [0, 1]]])
+    return np.unique(np.sort(pairs, axis=1), axis=0)
+
+
 def plate(lx: float, ly: float, max_edge: float, name: str = "plate") -> Mesh:
     """Flat rectangle centred on the origin in the xy plane, normal along +z.
 
@@ -29,6 +36,56 @@ def plate(lx: float, ly: float, max_edge: float, name: str = "plate") -> Mesh:
     nx, ny = _divisions(lx, max_edge), _divisions(ly, max_edge)
     v, t = _grid(np.linspace(-lx / 2, lx / 2, nx + 1), np.linspace(-ly / 2, ly / 2, ny + 1))
     return Mesh(v, t, regions=(name,))
+
+
+def ground_plane(
+    structure: Mesh, margin: float, max_edge: float, z: float | None = None, name: str = "ground"
+) -> Mesh:
+    """Rectangular plate under ``structure`` that connects to everything standing on it.
+
+    Grid lines pass through every vertex of ``structure`` at height ``z`` (by default its
+    lowest point), so merging the two joins them along their shared edges.
+
+    Parameters
+    ----------
+    structure : Mesh
+        Elements that stand on the plate, for example ``FiniteArray(...).mesh``.
+    margin : float
+        Distance the plate extends beyond the structure on every side.
+    max_edge : float
+        Largest grid spacing.
+    z : float, optional
+        Height of the plate.
+    name : str
+        Region name.
+    """
+    v = structure.vertices
+    height = float(v[:, 2].min()) if z is None else z
+    tol = 1e-6 * structure.max_edge
+    foot = np.abs(v[:, 2] - height) < tol
+
+    def lines(axis: int) -> FloatArray:
+        lo, hi = v[:, axis].min() - margin, v[:, axis].max() + margin
+        marks = np.sort(np.concatenate([[lo, hi], v[foot, axis]]))
+        marks = marks[np.concatenate([[True], np.diff(marks) > tol])]
+        out = [marks[:1]]
+        for a, b in itertools.pairwise(marks):
+            out.append(np.linspace(a, b, _divisions(b - a, max_edge) + 1)[1:])
+        return np.concatenate(out)
+
+    points, triangles = _grid(lines(0), lines(1))
+    points[:, 2] = height
+    ground = Mesh(points, triangles, regions=(name,))
+    standing = _edges(structure.triangles)
+    standing = standing[foot[standing].all(axis=1)]
+    gap, index = cKDTree(points).query(v[standing])
+    available = {tuple(e) for e in _edges(triangles).tolist()}
+    if np.any(gap > 4 * tol) or not all(tuple(sorted(e)) in available for e in index.tolist()):
+        raise ValueError(
+            "an element edge on the ground plane does not line up with its grid; elements "
+            "must stand on the plate along x or y with matching spacing"
+        )
+    return ground
 
 
 def box(lx: float, ly: float, lz: float, max_edge: float, name: str = "box") -> Mesh:
@@ -51,8 +108,10 @@ def sphere(radius: float, max_edge: float, name: str = "sphere") -> Mesh:
     """Geodesic sphere centred on the origin with outward normals."""
     g = (1 + 5**0.5) / 2
     v = np.array(
-        [(-1, g, 0), (1, g, 0), (-1, -g, 0), (1, -g, 0), (0, -1, g), (0, 1, g)]
-        + [(0, -1, -g), (0, 1, -g), (g, 0, -1), (g, 0, 1), (-g, 0, -1), (-g, 0, 1)],
+        [
+            *[(-1, g, 0), (1, g, 0), (-1, -g, 0), (1, -g, 0), (0, -1, g), (0, 1, g)],
+            *[(0, -1, -g), (0, 1, -g), (g, 0, -1), (g, 0, 1), (-g, 0, -1), (-g, 0, 1)],
+        ],
         dtype=float,
     )
     faces = (
@@ -96,7 +155,7 @@ def revolve(profile: ArrayLike, max_edge: float, name: str = "surface") -> Mesh:
     if pts.ndim != 2 or pts.shape[1] != 2 or np.any(pts[:, 0] < 0):
         raise ValueError("profile must be (r, z) pairs with r >= 0")
     fine = [pts[0]]
-    for a, b in zip(pts[:-1], pts[1:], strict=True):
+    for a, b in itertools.pairwise(pts):
         n = _divisions(float(np.hypot(*(b - a))), max_edge)
         fine += [a + (b - a) * (i + 1) / n for i in range(n)]
     verts: list[tuple[float, float, float]] = []
@@ -170,6 +229,7 @@ def vivaldi(
     *,
     cavity: tuple[float, float] | None = None,
     backshort: float | None = None,
+    bridge: float | None = None,
     taper_start: float | None = None,
     opening_rate: float = 3.0,
     fin_width: float | None = None,
@@ -193,9 +253,12 @@ def vivaldi(
         Target edge length; use a tenth of the shortest wavelength.
     cavity : (float, float), optional
         Width and height of the rectangular cavity behind the feed. Default
-        ``(0.4 pitch, 0.25 pitch)``.
+        ``(0.6 pitch, 0.5 pitch)``.
     backshort : float, optional
         Height of the solid metal below the cavity. Default ``0.1 pitch``.
+    bridge : float, optional
+        Height of the feed strip across the slot. Default equals ``slot``. It sets the feed
+        inductance, so keep it fixed when refining the mesh.
     taper_start : float, optional
         Height at which the taper begins. Default is just above the feed bridge.
     opening_rate : float
@@ -206,10 +269,10 @@ def vivaldi(
         Region name.
     """
     half = 0.5 * (pitch if fin_width is None else fin_width)
-    cw, ch = cavity if cavity is not None else (0.4 * pitch, 0.25 * pitch)
+    cw, ch = cavity if cavity is not None else (0.6 * pitch, 0.5 * pitch)
     hb = 0.1 * pitch if backshort is None else backshort
     zc = hb + ch
-    bridge = min(slot, 0.5 * max_edge)
+    bridge = slot if bridge is None else bridge
     z0 = zc + bridge
     z1 = z0 + bridge
     zt = z1 if taper_start is None else taper_start

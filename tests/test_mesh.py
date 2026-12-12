@@ -25,7 +25,8 @@ def test_plate_area_and_normals():
 
 def test_sphere_is_closed_and_converges_to_the_analytic_area():
     coarse, fine = sphere(1.0, max_edge=0.4), sphere(1.0, max_edge=0.15)
-    assert coarse.is_closed and fine.is_closed
+    assert coarse.is_closed
+    assert fine.is_closed
     err = [abs(m.areas.sum() - 4 * np.pi) for m in (coarse, fine)]
     assert err[1] < err[0] / 4
     # outward normals

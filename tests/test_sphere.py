@@ -38,8 +38,8 @@ def test_series_rayleigh_and_optical_limits():
 
 def test_lossless_sheet_series_conserves_energy():
     """Optical theorem: forward scattering gives the total scattered power."""
-    from edgecem.verify.sphere import riccati
     from edgecem.constants import ETA0
+    from edgecem.verify.sphere import riccati
 
     n = np.arange(1, 25)
     psi, xi, dpsi, dxi = riccati(n, 2.0)

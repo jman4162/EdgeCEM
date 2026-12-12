@@ -1,14 +1,14 @@
-import nec
 import numpy as np
 import phased_array as pa
 import pytest
-from shapes import round_wire
 
+import nec
 from edgecem.constants import C0
 from edgecem.mesh import merge
 from edgecem.mom import solve_mom
 from edgecem.primitives import plate, strip_dipole, strip_monopole
 from edgecem.sources import PlaneWave
+from shapes import round_wire
 
 F = C0  # one-metre wavelength
 L = 0.47

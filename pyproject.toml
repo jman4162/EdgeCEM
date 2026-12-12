@@ -87,6 +87,7 @@ ignore = [
   "D107",
   "D203",
   "D213",
+  "D401", # noun phrases read better for functions that return a thing
   "RUF001", # Greek letters and minus signs in strings are deliberate
   "RUF002",
   "RUF003",
