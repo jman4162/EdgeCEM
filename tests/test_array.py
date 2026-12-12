@@ -153,16 +153,9 @@ def test_ground_plane_connects_monopoles():
     np.testing.assert_allclose(r.system.power_balance(50.0), 1, atol=0.01)
 
 
-def test_ground_plane_rejects_elements_it_cannot_connect():
-    # a tilted base lies on a cell diagonal; only one of the two diagonals is an edge
-    outcomes = []
-    for angle in (30, -30):
-        tilted = strip_monopole(0.23, 0.2, 8).rotate("z", angle)
-        try:
-            assert merge(tilted, ground_plane(tilted, 0.3, 0.3)).n_components == 1
-            outcomes.append("connected")
-        except ValueError:
-            outcomes.append("rejected")
-    assert sorted(outcomes) == ["connected", "rejected"]
+def test_ground_plane_connects_aligned_elements_and_rejects_others():
     aligned = strip_monopole(0.23, 0.2, 8)
     assert merge(aligned, ground_plane(aligned, 0.3, 0.1)).n_components == 1
+    # the tilted base crosses several grid cells, so no grid edge runs along it
+    with pytest.raises(ValueError, match="line up"):
+        ground_plane(aligned.rotate("z", 30), 0.3, 0.05)

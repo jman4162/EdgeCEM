@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from edgecem.mesh import Mesh, merge
+from edgecem.mesh import Mesh, clearance, merge
 from edgecem.primitives import (
     box,
     cylinder,
@@ -129,3 +129,13 @@ def test_neighbouring_vivaldis_weld_into_one_conductor():
 def test_degenerate_triangles_are_rejected():
     with pytest.raises(ValueError, match="degenerate"):
         Mesh(np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]], float), np.array([[0, 1, 2]]))
+
+
+def test_clearance_between_surfaces():
+    panel = plate(1, 1, 0.25)
+    for gap in (0.013, 0.2, 5.0):
+        assert clearance(panel, panel.translate((0.07, 0.04, gap))) == pytest.approx(gap, rel=0.02)
+    assert clearance(panel, panel.rotate("y", 90).translate((0.03, 0, 0.11))) == 0
+    assert clearance(panel, panel.translate((1.0, 0, 0))) == pytest.approx(0, abs=1e-12)
+    beside = panel.rotate("y", 90).translate((0.03, 0, 0.52))
+    assert clearance(panel, beside) == pytest.approx(0.02)

@@ -357,3 +357,49 @@ def occluded(origins, targets, corners, skip, tol):
                 out[i] = True
                 break
     return out
+
+
+@njit(cache=True, parallel=True)
+def facing_fields(k, eta, points, normals, jdl, mdl, lo, hi):
+    """Fields that sources on a wall send to the other parts of the same wall.
+
+    Each pair is weighted by how steeply the line between the two points meets the wall:
+    zero when the sine of the smaller angle is below ``lo``, one above ``hi``, smooth in
+    between. Nearly coplanar neighbours are left out because the flat-wall reflection
+    already contains their effect.
+    """
+    n, nc = len(points), jdl.shape[2]
+    e = np.zeros((n, 3, nc), dtype=np.complex128)
+    h = np.zeros((n, 3, nc), dtype=np.complex128)
+    for i in prange(n):
+        for s in range(n):
+            dx = points[i, 0] - points[s, 0]
+            dy = points[i, 1] - points[s, 1]
+            dz = points[i, 2] - points[s, 2]
+            dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if dist == 0.0:
+                continue
+            x, y, z = dx / dist, dy / dist, dz / dist
+            at_source = abs(x * normals[s, 0] + y * normals[s, 1] + z * normals[s, 2])
+            at_target = abs(x * normals[i, 0] + y * normals[i, 1] + z * normals[i, 2])
+            ramp = (min(at_source, at_target) - lo) / (hi - lo)
+            if ramp <= 0.0:
+                continue
+            weight = 1.0 if ramp >= 1.0 else ramp * ramp * (3.0 - 2.0 * ramp)
+            inv = 1.0 / (k * dist)
+            g = weight * complex(math.cos(k * dist), -math.sin(k * dist)) / (_FOUR_PI * dist)
+            c1 = -1j * k * g * complex(1.0 - inv * inv, -inv)
+            c2 = -1j * k * g * complex(1.0 - 3.0 * inv * inv, -3.0 * inv)
+            c3 = 1j * k * g * complex(1.0, -inv)
+            for c in range(nc):
+                jx, jy, jz = jdl[s, 0, c], jdl[s, 1, c], jdl[s, 2, c]
+                mx, my, mz = mdl[s, 0, c], mdl[s, 1, c], mdl[s, 2, c]
+                jr = jx * x + jy * y + jz * z
+                mr = mx * x + my * y + mz * z
+                e[i, 0, c] += eta * (c1 * jx - c2 * jr * x) - c3 * (my * z - mz * y)
+                e[i, 1, c] += eta * (c1 * jy - c2 * jr * y) - c3 * (mz * x - mx * z)
+                e[i, 2, c] += eta * (c1 * jz - c2 * jr * z) - c3 * (mx * y - my * x)
+                h[i, 0, c] += c3 * (jy * z - jz * y) + (c1 * mx - c2 * mr * x) / eta
+                h[i, 1, c] += c3 * (jz * x - jx * z) + (c1 * my - c2 * mr * y) / eta
+                h[i, 2, c] += c3 * (jx * y - jy * x) + (c1 * mz - c2 * mr * z) / eta
+    return e, h

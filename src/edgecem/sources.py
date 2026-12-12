@@ -106,6 +106,19 @@ class PointSources:
             f_p -= c * np.einsum("ia,iac->ic", th, m)
         return f_t, f_p
 
+    def radiated_power(self, k: float) -> FloatArray:
+        """Power through the far sphere in watts per excitation, integrated exactly.
+
+        The quadrature order follows from the size of the source region.
+        """
+        lo, hi = self.points.min(axis=0), self.points.max(axis=0)
+        centre = 0.5 * (lo + hi)
+        ka = k * 0.5 * float(np.linalg.norm(hi - lo))
+        t, p, w = sphere_grid(int(np.ceil(ka + 6 * ka ** (1 / 3))) + 8)
+        f_t, f_p = PointSources(self.points - centre, self.jdl, self.mdl).far_field(k, t, p)
+        out: FloatArray = w @ (np.abs(f_t) ** 2 + np.abs(f_p) ** 2) / (2 * ETA0)
+        return out
+
     def combine(self, weights: ArrayLike) -> PointSources:
         """Superpose the excitations with complex ``weights`` (n_cases,) or (n_cases, m)."""
         w = np.asarray(weights, dtype=complex).reshape(self.n_cases, -1)
@@ -123,6 +136,15 @@ class PointSources:
         return PointSources(
             np.concatenate([self.points, other.points]), np.concatenate([self.jdl, other.jdl]), m
         )
+
+
+def sphere_grid(order: int) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """Directions and solid-angle weights that integrate harmonics up to ``order`` exactly."""
+    x, w = np.polynomial.legendre.leggauss(order + 1)
+    phi = 2 * np.pi * np.arange(2 * order + 2) / (2 * order + 2)
+    t, p = np.meshgrid(np.arccos(x), phi, indexing="ij")
+    weight = np.repeat(w * 2 * np.pi / len(phi), len(phi))
+    return t.ravel(), p.ravel(), weight
 
 
 def huygens_source(

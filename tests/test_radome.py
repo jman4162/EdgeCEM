@@ -1,0 +1,155 @@
+import json
+
+import numpy as np
+import pytest
+
+from edgecem.array import FiniteArray
+from edgecem.constants import C0
+from edgecem.layers import Layer, LayerStack
+from edgecem.primitives import plate, strip_dipole
+from edgecem.radome import Radome, compare, cover, cover_thin
+from edgecem.results import AccuracyWarning
+from edgecem.verify.shell import centred_dipole_impedance_change, dipole_in_shell
+
+F = C0  # one-metre wavelength
+THIN = LayerStack([Layer(0.02, 2.5)])
+WALL = LayerStack([Layer(0.05, 3.0)])
+SANDWICH = LayerStack.a_sandwich(Layer(0.03, 4.0), Layer(0.18, 1.1))
+
+
+@pytest.fixture(scope="module")
+def array():
+    ground = plate(1.8, 1.8, 0.13).translate((0, 0, -0.25))
+    a = FiniteArray.rectangular(strip_dipole(0.45, 0.02, 8), 3, 3, 0.5, 0.5, [ground])
+    return a.solve(F, 70.0)
+
+
+def short_dipole(position):
+    e = strip_dipole(0.1, 0.005, 8)
+    return FiniteArray.from_positions(e, [position]).solve(F, 50.0)
+
+
+def shell_error(wall, radius, position, **options):
+    """Worst-plane RMS error in decibels of the change a closed shell makes to the pattern."""
+    th = np.radians(np.arange(0, 181, 3.0))
+    bare = short_dipole(position)
+    covered = cover(bare, Radome.dome(wall, radius, 0.2, np.pi), **options)
+    port = bare.system.incidence.T
+    feed = [(port @ c)[0, 0] for c in (covered.currents, bare.system.embedded_currents(50.0))]
+    errors = []
+    for phi in (0.0, np.pi / 2):
+        ph = np.full_like(th, phi)
+        exact = [
+            sum(
+                np.abs(f) ** 2
+                for f in dipole_in_shell(
+                    F, radius - wall.thickness / 2, w, position, (1, 0, 0), th, ph
+                )
+            )
+            for w in (wall, None)
+        ]
+        got = [
+            np.sum(np.abs(r.embedded_field(th, ph) / i) ** 2, axis=(1, 2))
+            for r, i in zip((covered, bare), feed, strict=True)
+        ]
+        lit = exact[1] > 0.1 * exact[1].max()
+        ratio = (got[0] / got[1]) / (exact[0] / exact[1])
+        errors.append(np.sqrt(np.mean((10 * np.log10(ratio[lit])) ** 2)))
+    return max(errors)
+
+
+def test_transparent_radome_changes_nothing(array):
+    air = Radome.dome(LayerStack([Layer(0.1, 1.0), Layer(0.2, 1.0)]), 1.8, 0.2)
+    c = cover(array, air)
+    np.testing.assert_allclose(c.s, array.s, atol=1e-12)
+    th = np.radians([0, 40, 120])
+    np.testing.assert_allclose(
+        c.embedded_field(th, 0 * th), array.embedded_field(th, 0 * th), atol=1e-10
+    )
+
+
+@pytest.mark.parametrize(
+    ("wall", "limit"), [(WALL, 0.25), (SANDWICH, 0.3), (LayerStack.half_wave(F, 4.0), 0.4)]
+)
+@pytest.mark.parametrize("position", [(0, 0, 0), (0, 0, 1.5), (0, 1.5, 0)])
+def test_pattern_through_a_closed_shell_matches_the_exact_series(wall, limit, position):
+    assert shell_error(wall, 3.0, position) < limit
+
+
+def test_coupling_is_needed_for_an_off_centre_source():
+    two_way = shell_error(WALL, 3.0, (0, 1.5, 0))
+    one_way = shell_error(WALL, 3.0, (0, 1.5, 0), coupled=False)
+    assert two_way < one_way / 4
+
+
+def test_match_of_a_centred_dipole_follows_the_exact_series():
+    bare = short_dipole((0, 0, 0))
+    for radius in (3.0, 3.1, 3.25):
+        c = cover(bare, Radome.dome(WALL, radius, 0.2, np.pi))
+        z = 50 * (1 + c.s[0, 0]) / (1 - c.s[0, 0])
+        z_free = bare.system.z_matrix[0, 0]
+        exact = centred_dipole_impedance_change(F, radius - 0.025, WALL)
+        assert abs((z - z_free) / z_free.real - exact) < 0.06
+
+
+def test_lossless_wall_conserves_power_and_a_lossy_one_absorbs(array):
+    """Nothing in the formulation enforces either statement."""
+    clear = cover(array, Radome.dome(SANDWICH, 2.2, 0.14))
+    np.testing.assert_allclose(clear.power_balance(), 1, atol=0.02)
+    lossy = LayerStack.a_sandwich(Layer(0.03, 4.0, 0.05), Layer(0.18, 1.1, 0.01))
+    assert cover(array, Radome.dome(lossy, 2.2, 0.14)).power_balance().max() < 0.97
+
+
+def test_change_in_s_is_nearly_reciprocal(array):
+    c = cover(array, Radome.flat(THIN, 2.6, 2.6, 0.8, 0.14))
+    assert 0 < c.diagnostics.details["radome_reciprocity_error"] < 0.1
+
+
+@pytest.mark.parametrize("shape", ["flat", "dome"])
+def test_thin_wall_agrees_with_the_full_wave_sheet_model(array, shape):
+    if shape == "flat":
+        radome = Radome.flat(THIN, 2.6, 2.6, 1.0, 0.14)
+    else:
+        radome = Radome.dome(THIN, 1.6, 0.14).translate((0, 0, -0.25))
+    full = cover_thin(array.array, radome, F, 70.0)
+    fast = cover(array, radome)
+    change = full.s - array.s
+    assert np.linalg.norm(fast.s - full.s) < 0.1 * np.linalg.norm(change)
+    for phi in (0, 90):
+        a, b = compare(array, full, [0, 20, 40], phi), compare(array, fast, [0, 20, 40], phi)
+        np.testing.assert_allclose(a.insertion_loss, b.insertion_loss, atol=0.08)
+        np.testing.assert_allclose(a.boresight_error, b.boresight_error, atol=0.25)
+
+
+def test_boresight_error_is_odd_in_scan_under_a_symmetric_ogive(array):
+    ogive = Radome.ogive(SANDWICH, 1.8, 4.0, 0.2).translate((0, 0, -0.3))
+    r = cover(array, ogive).compare([-25, 0, 25], 90)
+    assert abs(r.boresight_error[1]) < 0.05
+    assert r.boresight_error[0] == pytest.approx(-r.boresight_error[2], abs=0.1)
+    assert abs(r.boresight_error[2]) > 0.1
+    assert len(json.loads(json.dumps(r.to_dict()))["scan"]) == 3
+
+
+def test_layer_order_matters_and_follows_the_normals(array):
+    outward = LayerStack([Layer(0.03, 6.0, 0.05), Layer(0.12, 1.2)])
+    a = cover(array, Radome.flat(outward, 2.6, 2.6, 0.8, 0.14))
+    b = cover(array, Radome.flat(outward.reversed, 2.6, 2.6, 0.8, 0.14))
+    flipped = Radome(Radome.flat(outward, 2.6, 2.6, 0.8, 0.14).mesh.flipped(), outward.reversed)
+    assert np.abs(a.s - b.s).max() > 1e-3
+    np.testing.assert_allclose(cover(array, flipped).s, a.s, atol=1e-10)
+
+
+def test_geometry_guards(array):
+    with pytest.raises(ValueError, match="touches"):
+        cover(array, Radome.flat(THIN, 2, 2, 0.005, 0.1))
+    with pytest.warns(AccuracyWarning, match="wavelengths of the antenna"):
+        cover(array, Radome.flat(THIN, 2, 2, 0.15, 0.1))
+    with pytest.warns(AccuracyWarning, match="not converged"):
+        cover(array, Radome.flat(WALL, 2, 2, 0.5, 0.14), max_iterations=1, tolerance=1e-9)
+
+
+def test_diagnostics_say_the_result_is_approximate(array):
+    d = cover(array, Radome.flat(THIN, 2, 2, 0.8, 0.2)).diagnostics
+    assert d.fidelity == "hybrid"
+    assert any("locally flat" in a for a in d.approximations)
+    json.dumps(d.to_dict())

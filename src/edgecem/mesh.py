@@ -213,7 +213,10 @@ def merge(*meshes: Mesh, tol: float | None = None) -> Mesh:
     if not meshes:
         raise ValueError("nothing to merge")
     regions: list[str] = []
-    tags, verts, tris, ports = [], [], [], []
+    tags: list[np.ndarray] = []
+    verts: list[np.ndarray] = []
+    tris: list[np.ndarray] = []
+    ports: list[Port] = []
     offset = 0
     for m in meshes:
         lookup = []
@@ -284,4 +287,62 @@ def stitch(
         else:
             out.append((lower[i], upper[j + 1], upper[j]))
             j += 1
+    return out
+
+
+def clearance(a: Mesh, b: Mesh) -> float:
+    """Smallest distance between two surfaces; zero when they touch or cross.
+
+    Far-apart surfaces are measured between sample points, which can read high by up to
+    half an edge. Close ones are measured exactly from points to triangles.
+    """
+    points = [np.concatenate([m.vertices, m.centroids]) for m in (a, b)]
+    rough = float(cKDTree(points[0]).query(points[1])[0].min())
+    reach = a.max_edge + b.max_edge
+    if rough > 2 * reach:
+        return rough
+    near = cKDTree(a.centroids).query_ball_tree(cKDTree(b.centroids), rough + reach)
+    ia = np.repeat(np.arange(len(near)), [len(x) for x in near])
+    ib = np.array([j for x in near for j in x], dtype=np.int64)
+    if len(ia) == 0:
+        return rough
+    ta, tb = a.corners[ia], b.corners[ib]
+    best = rough
+    for points_of, triangle in ((ta, tb), (tb, ta)):
+        for i in range(3):
+            best = min(best, float(_point_triangle(points_of[:, i], triangle).min()))
+            if np.any(_segment_hits(points_of[:, i], points_of[:, (i + 1) % 3], triangle)):
+                return 0.0
+    return best
+
+
+def _point_triangle(p: FloatArray, t: FloatArray) -> FloatArray:
+    """Distance from each point to its triangle."""
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    n /= np.linalg.norm(n, axis=1, keepdims=True)
+    height = np.einsum("ij,ij->i", p - t[:, 0], n)
+    foot = p - height[:, None] * n
+    inside = np.ones(len(p), dtype=bool)
+    edge = np.full(len(p), np.inf)
+    for i in range(3):
+        o, d = t[:, i], t[:, (i + 1) % 3] - t[:, i]
+        inside &= np.einsum("ij,ij->i", np.cross(d, foot - o), n) >= 0
+        s = np.einsum("ij,ij->i", p - o, d) / np.einsum("ij,ij->i", d, d)
+        nearest = o + np.clip(s, 0, 1)[:, None] * d
+        edge = np.minimum(edge, np.linalg.norm(p - nearest, axis=1))
+    return np.where(inside, np.abs(height), edge)
+
+
+def _segment_hits(p: FloatArray, q: FloatArray, t: FloatArray) -> NDArray[np.bool_]:
+    """Whether each segment crosses its triangle."""
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    hp = np.einsum("ij,ij->i", p - t[:, 0], n)
+    hq = np.einsum("ij,ij->i", q - t[:, 0], n)
+    crosses = hp * hq < 0
+    s = np.where(crosses, hp / np.where(crosses, hp - hq, 1.0), 0.0)
+    x = p + s[:, None] * (q - p)
+    for i in range(3):
+        d = t[:, (i + 1) % 3] - t[:, i]
+        crosses &= np.einsum("ij,ij->i", np.cross(d, x - t[:, i]), n) >= 0
+    out: NDArray[np.bool_] = crosses
     return out

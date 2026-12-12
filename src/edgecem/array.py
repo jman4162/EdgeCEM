@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -15,12 +16,14 @@ from edgecem.mom import MoMSystem, solve_mom
 from edgecem.primitives import ground_plane
 from edgecem.results import (
     ComplexArray,
+    Diagnostics,
     EmbeddedPatterns,
     FarField,
     FloatArray,
     db10,
     directions,
 )
+from edgecem.sources import PointSources
 
 
 @dataclass(frozen=True)
@@ -164,9 +167,91 @@ def _finite(x: float) -> float | None:
     return x if np.isfinite(x) else None
 
 
+class ArrayBehaviour(ABC):
+    """Steering, scanning and patterns for any solved structure fed at array ports.
+
+    Subclasses supply the scattering matrix and, per port, the sources that radiate when
+    that port receives a unit incident wave and the others are matched to ``z0``. An
+    incident wave ``a`` carries ``|a|^2 / 2`` watts.
+    """
+
+    array: FiniteArray
+    z0: float
+
+    @property
+    @abstractmethod
+    def frequency(self) -> float:
+        """Frequency in hertz."""
+
+    @property
+    @abstractmethod
+    def s(self) -> ComplexArray:
+        """Scattering matrix referred to ``z0``."""
+
+    @property
+    @abstractmethod
+    def diagnostics(self) -> Diagnostics:
+        """What was solved, how, and what to be careful about."""
+
+    @abstractmethod
+    def sources(self) -> PointSources:
+        """Everything that radiates, with one excitation per port."""
+
+    def steering_weights(self, theta: float, phi: float) -> ComplexArray:
+        """Uniform weights of unit total power that align the elements toward (theta, phi)."""
+        return steering_weights(self.array.positions, self.frequency, theta, phi)
+
+    def active_reflection(self, weights: ArrayLike) -> ComplexArray:
+        """Reflection coefficient at each port while all ports are driven."""
+        a = np.asarray(weights, dtype=complex)
+        out: ComplexArray = (self.s @ a) / a
+        return out
+
+    def embedded_field(self, theta: ArrayLike, phi: ArrayLike) -> ComplexArray:
+        """Far field per port in volts for matching directions, (n_directions, 2, n_ports)."""
+        f = self.sources().far_field(wavenumber(self.frequency), theta, phi)
+        return np.stack(f, axis=1)
+
+    def patterns(self, theta: ArrayLike, phi: ArrayLike) -> EmbeddedPatterns:
+        """Embedded element patterns on a theta-phi grid."""
+        t, p = np.atleast_1d(np.asarray(theta, float)), np.atleast_1d(np.asarray(phi, float))
+        tt, pp = np.meshgrid(t, p, indexing="ij")
+        f = self.embedded_field(tt.ravel(), pp.ravel())
+        shape = (self.array.n_elements, *tt.shape)
+        return EmbeddedPatterns(
+            self.frequency,
+            t,
+            p,
+            f[:, 0].T.reshape(shape),
+            f[:, 1].T.reshape(shape),
+            self.array.mesh.port_positions,
+            self.s,
+            self.z0,
+            self.diagnostics,
+        )
+
+    def far_field(self, weights: ArrayLike, theta: ArrayLike, phi: ArrayLike) -> FarField:
+        """Far field of the driven array, with incident, accepted and radiated power."""
+        a = np.asarray(weights, dtype=complex)
+        ff = self.patterns(theta, phi).combine(a)
+        power = self.sources().combine(a).radiated_power(wavenumber(self.frequency))
+        return replace(ff, radiated_power=float(power[0]))
+
+    def power_balance(self) -> FloatArray:
+        """Radiated over accepted power for each embedded excitation; 1 if lossless."""
+        accepted = 0.5 * (1 - np.sum(np.abs(self.s) ** 2, axis=0))
+        return self.sources().radiated_power(wavenumber(self.frequency)) / accepted
+
+    def scan(self, theta_deg: ArrayLike, phi_deg: float = 0.0) -> ScanReport:
+        """Steer through ``theta_deg`` in the plane ``phi_deg`` and report what happens."""
+        return scan_report(
+            self.array, self.frequency, self.s, self.embedded_field, theta_deg, phi_deg
+        )
+
+
 @dataclass(frozen=True)
-class ArrayResult:
-    """A solved array. Excitations are incident waves at the ports, referred to ``z0``."""
+class ArrayResult(ArrayBehaviour):
+    """A solved array in free space."""
 
     array: FiniteArray
     system: MoMSystem
@@ -179,44 +264,21 @@ class ArrayResult:
 
     @property
     def s(self) -> ComplexArray:
-        """Scattering matrix."""
+        """Scattering matrix referred to ``z0``."""
         return self.system.s_matrix(self.z0)
+
+    @property
+    def diagnostics(self) -> Diagnostics:
+        """Solver diagnostics."""
+        return self.system.diagnostics
+
+    def sources(self) -> PointSources:
+        """Surface currents, with one excitation per port."""
+        return self.system.sources(self.system.embedded_currents(self.z0))
 
     def with_reference(self, z0: float) -> ArrayResult:
         """The same solution seen from feeds of a different impedance."""
         return ArrayResult(self.array, self.system, z0)
-
-    def steering_weights(self, theta: float, phi: float) -> ComplexArray:
-        """Uniform weights of unit total power that align the elements toward (theta, phi)."""
-        return steering_weights(self.array.positions, self.frequency, theta, phi)
-
-    def active_reflection(self, weights: ArrayLike) -> ComplexArray:
-        """Reflection coefficient at each port while all ports are driven."""
-        a = np.asarray(weights, dtype=complex)
-        out: ComplexArray = (self.s @ a) / a
-        return out
-
-    def patterns(self, theta: ArrayLike, phi: ArrayLike) -> EmbeddedPatterns:
-        """Embedded element patterns on a theta-phi grid."""
-        return self.system.embedded_patterns(theta, phi, self.z0)
-
-    def far_field(self, weights: ArrayLike, theta: ArrayLike, phi: ArrayLike) -> FarField:
-        """Far field of the driven array, with incident, accepted and radiated power."""
-        a = np.asarray(weights, dtype=complex)
-        incident = float(np.sum(np.abs(a) ** 2) / 2)
-        reflected = float(np.sum(np.abs(self.s @ a) ** 2) / 2)
-        return self.system.far_field(
-            self.system.embedded_currents(self.z0) @ a, theta, phi, incident, incident - reflected
-        )
-
-    def scan(self, theta_deg: ArrayLike, phi_deg: float = 0.0) -> ScanReport:
-        """Steer through ``theta_deg`` in the plane ``phi_deg`` and report what happens."""
-        sources = self.system.sources(self.system.embedded_currents(self.z0))
-
-        def field(t: FloatArray, p: FloatArray) -> ComplexArray:
-            return np.stack(sources.far_field(self.system.k, t, p), axis=1)
-
-        return scan_report(self.array, self.frequency, self.s, field, theta_deg, phi_deg)
 
 
 def steering_weights(
@@ -234,7 +296,7 @@ def scan_report(
     array: FiniteArray,
     frequency: float,
     s: ComplexArray,
-    field: Any,
+    field: Callable[[FloatArray, FloatArray], ComplexArray],
     theta_deg: ArrayLike,
     phi_deg: float = 0.0,
     blind_threshold: float = 0.5,
@@ -257,11 +319,9 @@ def scan_report(
         accepted.append(1 - float(np.sum(np.abs(b) ** 2)))
         g_cut = 4 * np.pi * np.sum(np.abs(f_cut @ a) ** 2, axis=1) / ETA0
         gain.append(4 * np.pi * float(np.sum(np.abs(f_cmd[i] @ a) ** 2)) / ETA0)
-        near = np.flatnonzero(np.abs(cut - th) <= np.radians(45))
-        top = int(near[np.argmax(g_cut[near])])
-        is_peak = near[0] < top < near[-1]
-        peak.append(g_cut[top])
-        beam.append(np.degrees(cut[top]) if is_peak else np.nan)
+        angle, height = beam_peak(cut, g_cut, float(th))
+        peak.append(height)
+        beam.append(np.degrees(angle))
     limit = None
     if array.cell_area is not None:
         area = array.cell_area * array.n_elements
@@ -286,3 +346,22 @@ def scan_report(
         lobes,
         accept < blind_threshold,
     )
+
+
+def beam_peak(
+    angles: FloatArray, gain: FloatArray, near: float, window: float = np.pi / 4
+) -> tuple[float, float]:
+    """Angle and height of the strongest lobe within ``window`` of ``near``, in radians.
+
+    A parabola through the top three samples in decibels locates the peak between samples.
+    The angle is NaN when the maximum sits on the window's edge, so it is not a peak.
+    """
+    inside = np.flatnonzero(np.abs(angles - near) <= window)
+    top = int(inside[np.argmax(gain[inside])])
+    if not inside[0] < top < inside[-1]:
+        return float("nan"), float(gain[top])
+    lo, mid, hi = db10(gain[top - 1 : top + 2])
+    bend = lo - 2 * mid + hi
+    shift = 0.5 * (lo - hi) / bend if bend < 0 else 0.0
+    step = float(angles[top + 1] - angles[top])
+    return float(angles[top] + shift * step), float(10 ** ((mid - 0.25 * (lo - hi) * shift) / 10))

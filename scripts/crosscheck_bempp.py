@@ -12,6 +12,7 @@ current scaled by -eta0, so its solution is compared with the conjugate of ours 
 complex scale factor is fitted; the fitted magnitude should come out as 376.73 ohms.
 """
 
+# ruff: noqa: ARG001, B023 - Bempp fixes the callback's signature, and it is compiled as soon as it is defined
 import sys
 
 import numpy as np
@@ -60,8 +61,8 @@ def compare(path):
 
         @bempp.complex_callable
         def trace(x, normal, index, result):  # compiled on the next line, so late binding is safe
-            phase = k * (x[0] * direction[0] + x[1] * direction[1] + x[2] * direction[2])  # noqa: B023
-            result[:] = np.cross(np.exp(1j * phase) * e0, normal.astype(np.complex128))  # noqa: B023
+            phase = k * (x[0] * direction[0] + x[1] * direction[1] + x[2] * direction[2])
+            result[:] = np.cross(np.exp(1j * phase) * e0, normal.astype(np.complex128))
 
         rhs = bempp.GridFunction(rwg, fun=trace, dual_space=snc).projections(snc)
         sol = bempp.GridFunction(rwg, coefficients=np.linalg.solve(matrix, rhs))

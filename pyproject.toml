@@ -38,7 +38,7 @@ classifiers = [
 dependencies = [
   "numpy>=1.26",
   "scipy>=1.11",
-  "numba>=0.60",
+  "numba>=0.62",
 ]
 
 [project.optional-dependencies]
@@ -112,7 +112,10 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "edgecem.kernels"
+# Numba infers these types from the arguments; the callers are fully typed.
 disallow_untyped_decorators = false
+disallow_untyped_defs = false
+disallow_untyped_calls = false
 
 [tool.pytest.ini_options]
 minversion = "8.0"

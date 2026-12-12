@@ -40,15 +40,6 @@ def physical_memory() -> float:
     return float(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
 
 
-def sphere_grid(order: int) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Directions and solid-angle weights that integrate harmonics up to ``order`` exactly."""
-    x, w = np.polynomial.legendre.leggauss(order + 1)
-    phi = 2 * np.pi * np.arange(2 * order + 2) / (2 * order + 2)
-    t, p = np.meshgrid(np.arccos(x), phi, indexing="ij")
-    weight = np.repeat(w * 2 * np.pi / len(phi), len(phi))
-    return t.ravel(), p.ravel(), weight
-
-
 @dataclass
 class MoMSystem:
     """A structure's factored EFIE matrix at one frequency.
@@ -83,7 +74,7 @@ class MoMSystem:
     @property
     def n_ports(self) -> int:
         """Number of ports."""
-        return self.incidence.shape[1]
+        return int(self.incidence.shape[1])
 
     def solve(self, rhs: ArrayLike) -> ComplexArray:
         """Basis coefficients for tested fields ``rhs`` (n, n_cases) with ports shorted."""
@@ -242,15 +233,7 @@ class MoMSystem:
 
     def radiated_power(self, currents: ComplexArray) -> FloatArray:
         """Power through the far sphere in watts, integrated from the pattern."""
-        lo, hi = self.mesh.vertices.min(axis=0), self.mesh.vertices.max(axis=0)
-        centre = 0.5 * (lo + hi)
-        ka = self.k * 0.5 * float(np.linalg.norm(hi - lo))
-        t, p, w = sphere_grid(int(np.ceil(ka + 6 * ka ** (1 / 3))) + 8)
-        src = self.sources(currents)
-        centred = PointSources(src.points - centre, src.jdl, src.mdl)
-        f_t, f_p = centred.far_field(self.k, t, p)
-        out: FloatArray = w @ (np.abs(f_t) ** 2 + np.abs(f_p) ** 2) / (2 * ETA0)
-        return out
+        return self.sources(currents).radiated_power(self.k)
 
     def power_balance(self, z0: float = 50.0) -> FloatArray:
         """Radiated over accepted power for each embedded excitation; 1 if lossless."""

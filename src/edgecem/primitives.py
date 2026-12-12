@@ -63,21 +63,25 @@ def ground_plane(
     height = float(v[:, 2].min()) if z is None else z
     tol = 1e-6 * structure.max_edge
     foot = np.abs(v[:, 2] - height) < tol
+    standing = _edges(structure.triangles)
+    standing = standing[foot[standing].all(axis=1)]
+    spans = v[standing]  # element edges lying on the plate, (n, 2, 3)
 
     def lines(axis: int) -> FloatArray:
+        along = spans[np.abs(np.diff(spans[:, :, 1 - axis], axis=1))[:, 0] < tol][:, :, axis]
         lo, hi = v[:, axis].min() - margin, v[:, axis].max() + margin
         marks = np.sort(np.concatenate([[lo, hi], v[foot, axis]]))
         marks = marks[np.concatenate([[True], np.diff(marks) > tol])]
         out = [marks[:1]]
         for a, b in itertools.pairwise(marks):
-            out.append(np.linspace(a, b, _divisions(b - a, max_edge) + 1)[1:])
+            # splitting an interval an element edge spans would leave that edge unconnected
+            held = np.any(np.all(np.abs(np.sort(along, axis=1) - [a, b]) < 2 * tol, axis=1))
+            out.append(np.linspace(a, b, (1 if held else _divisions(b - a, max_edge)) + 1)[1:])
         return np.concatenate(out)
 
     points, triangles = _grid(lines(0), lines(1))
     points[:, 2] = height
     ground = Mesh(points, triangles, regions=(name,))
-    standing = _edges(structure.triangles)
-    standing = standing[foot[standing].all(axis=1)]
     gap, index = cKDTree(points).query(v[standing])
     available = {tuple(e) for e in _edges(triangles).tolist()}
     if np.any(gap > 4 * tol) or not all(tuple(sorted(e)) in available for e in index.tolist()):
@@ -124,7 +128,7 @@ def sphere(radius: float, max_edge: float, name: str = "sphere") -> Mesh:
     pieces_v, pieces_t, off = [], [], 0
     for a, b, c in v[f]:
         index = {}
-        pts = []
+        pts: list[FloatArray] = []
         for i in range(n + 1):
             for j in range(n + 1 - i):
                 index[i, j] = off + len(pts)
@@ -291,7 +295,8 @@ def vivaldi(
     def row_points(inner: float, outer: float) -> list[float]:
         """Positions from the slot edge outward, spacing growing away from the slot."""
         span = outer - inner
-        steps, h = [], min(max_edge, max(slot, 0.35 * max_edge))
+        steps: list[float] = []
+        h = min(max_edge, max(slot, 0.35 * max_edge))
         while sum(steps) < span:
             steps.append(h)
             h = min(max_edge, 1.5 * h)
