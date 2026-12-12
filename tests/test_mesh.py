@@ -1,0 +1,130 @@
+import numpy as np
+import pytest
+
+from edgecem.mesh import Mesh, merge
+from edgecem.primitives import (
+    box,
+    cylinder,
+    loaded_patch,
+    plate,
+    revolve,
+    sphere,
+    strip_dipole,
+    strip_monopole,
+    vivaldi,
+)
+from edgecem.rwg import build_rwg
+
+
+def test_plate_area_and_normals():
+    m = plate(2.0, 1.0, max_edge=0.3)
+    assert m.areas.sum() == pytest.approx(2.0)
+    np.testing.assert_allclose(np.abs(m.normals[:, 2]), 1.0)
+    assert m.max_edge <= 0.3 * np.sqrt(2) + 1e-12
+
+
+def test_sphere_is_closed_and_converges_to_the_analytic_area():
+    coarse, fine = sphere(1.0, max_edge=0.4), sphere(1.0, max_edge=0.15)
+    assert coarse.is_closed and fine.is_closed
+    err = [abs(m.areas.sum() - 4 * np.pi) for m in (coarse, fine)]
+    assert err[1] < err[0] / 4
+    # outward normals
+    assert np.all(np.einsum("ij,ij->i", fine.normals, fine.centroids) > 0)
+
+
+def test_box_and_cylinder_are_closed():
+    b = box(1.0, 2.0, 0.5, max_edge=0.25)
+    assert b.is_closed
+    assert b.areas.sum() == pytest.approx(2 * (2 + 0.5 + 1.0))
+    c = cylinder(0.5, 2.0, max_edge=0.1)
+    assert c.is_closed
+    assert c.areas.sum() == pytest.approx(2 * np.pi * 0.5 * 2 + 2 * np.pi * 0.25, rel=0.02)
+
+
+def test_revolve_open_cap_has_a_boundary():
+    t = np.linspace(0, np.pi / 2, 12)
+    m = revolve(np.column_stack([np.sin(t), np.cos(t)]), max_edge=0.2)
+    assert not m.is_closed
+    assert m.areas.sum() == pytest.approx(2 * np.pi, rel=0.03)
+
+
+def test_closed_manifold_has_three_halves_as_many_edges_as_triangles():
+    m = sphere(1.0, max_edge=0.4)
+    basis = build_rwg(m)
+    assert basis.n == 3 * m.n_triangles // 2
+
+
+def test_junction_edge_gets_one_fewer_basis_than_triangles():
+    g = plate(1.0, 1.0, max_edge=0.5)
+    mono = strip_monopole(height=0.5, width=0.5, segments=2).translate((0.25, 0, 0))
+    m = merge(g, mono)
+    n_flat = build_rwg(g).n
+    n_mono = build_rwg(strip_monopole(height=0.5, width=0.5, segments=2)).n
+    assert m.n_vertices < g.n_vertices + mono.n_vertices  # welded at the base
+    # base strip edge touches two plate triangles: two extra junction functions minus the
+    # plate function that already existed there and is replaced by the pair
+    assert build_rwg(m).n == n_flat + n_mono + 1
+
+
+def test_port_signs_do_not_depend_on_triangle_order():
+    g = plate(1.0, 1.0, max_edge=0.5)
+    mono = strip_monopole(height=0.5, width=0.5, segments=2).translate((0.25, 0, 0))
+    for m in (merge(g, mono), merge(mono, g)):
+        inc = build_rwg(m).port_incidence(m)
+        assert inc.shape[1] == 1
+        nz = inc[:, 0][np.abs(inc[:, 0]) > 0]
+        assert len(nz) >= 1
+        assert len(set(np.round(np.abs(nz), 12))) == 1
+
+
+def test_dipole_port_sits_at_the_centre():
+    d = strip_dipole(length=1.0, width=0.05, segments=10)
+    assert len(d.ports) == 1
+    np.testing.assert_allclose(d.port_positions[0], 0.0, atol=1e-12)
+    inc = build_rwg(d).port_incidence(d)
+    assert np.abs(inc).sum() == pytest.approx(0.05)
+
+
+def test_odd_dipole_segments_are_rejected():
+    with pytest.raises(ValueError, match="even"):
+        strip_dipole(length=1.0, width=0.05, segments=9)
+
+
+def test_transforms_move_ports_with_the_mesh():
+    d = strip_dipole(length=1.0, width=0.05, segments=10).translate((1, 2, 3)).rotate("z", 90)
+    np.testing.assert_allclose(d.port_positions[0], [-2, 1, 3], atol=1e-12)
+    np.testing.assert_allclose(d.ports[0].direction, [0, 1, 0], atol=1e-12)
+
+
+def test_loaded_patch_area():
+    p = loaded_patch(0.4, 0.3, max_edge=0.1)
+    assert p.areas.sum() == pytest.approx(0.12)
+    assert len(p.ports) == 1
+    assert np.abs(build_rwg(p).port_incidence(p)).sum() == pytest.approx(0.3)
+
+
+def test_vivaldi_is_symmetric_connected_and_fed():
+    v = vivaldi(pitch=0.5, length=1.5, mouth=0.42, slot=0.03, max_edge=0.12)
+    assert len(v.ports) == 1
+    assert v.port_positions[0][0] == pytest.approx(0.0)
+    assert v.vertices[:, 2].min() == pytest.approx(0.0)
+    assert v.vertices[:, 2].max() == pytest.approx(1.5)
+    np.testing.assert_allclose(np.abs(v.vertices[:, 0]).max(), 0.25)
+    # mirror symmetric in x
+    key = {tuple(np.round(p, 9)) for p in v.vertices}
+    assert all(tuple(np.round(p * [-1, 1, 1], 9) + 0.0) in key for p in v.vertices)
+    assert v.min_angle_deg > 5
+    # one connected piece
+    assert v.n_components == 1
+
+
+def test_neighbouring_vivaldis_weld_into_one_conductor():
+    v = vivaldi(pitch=0.5, length=1.5, mouth=0.42, slot=0.03, max_edge=0.12)
+    pair = merge(v, v.translate((0.5, 0, 0)))
+    assert pair.n_components == 1
+    assert len(pair.ports) == 2
+
+
+def test_degenerate_triangles_are_rejected():
+    with pytest.raises(ValueError, match="degenerate"):
+        Mesh(np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]], float), np.array([[0, 1, 2]]))

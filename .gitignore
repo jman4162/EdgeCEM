@@ -1,0 +1,27 @@
+# Local-only notes (background docs, scratch specs)
+*.local.md
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Simulation outputs
+runs/
+examples/output/
+*.nbi
+*.nbc
+
+# OS
+.DS_Store

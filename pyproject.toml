@@ -1,0 +1,122 @@
+[build-system]
+# hatchling 1.32 emits Metadata-Version 2.5, which twine does not accept yet.
+requires = ["hatchling>=1.27,<1.32"]
+build-backend = "hatchling.build"
+
+[project]
+name = "edgecem"
+version = "0.1.0"
+description = "Method of moments and physical optics for finite arrays, metasurfaces, radomes and installed antennas"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "John Hodge" }]
+keywords = [
+  "electromagnetics",
+  "method-of-moments",
+  "physical-optics",
+  "phased-array",
+  "vivaldi",
+  "metasurface",
+  "reconfigurable-intelligent-surface",
+  "radome",
+  "antenna",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Physics",
+  "Typing :: Typed",
+]
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "numba>=0.60",
+]
+
+[project.optional-dependencies]
+cad = ["gmsh>=4.11"]
+pam = ["phased-array-modeling>=1.5"]
+plot = ["matplotlib>=3.8"]
+
+[project.urls]
+Homepage = "https://github.com/jman4162/EdgeCEM"
+Source = "https://github.com/jman4162/EdgeCEM"
+Issues = "https://github.com/jman4162/EdgeCEM/issues"
+
+[dependency-groups]
+test = ["pytest>=8.3", "pytest-cov>=6.0"]
+lint = ["mypy>=1.15", "ruff>=0.12"]
+# Real consumer packages, used to test the adapters against the code that reads them.
+consumers = [
+  "phased-array-modeling>=1.9",
+  "opensatcom>=0.8",
+  "metasurface-py>=0.2",
+  "edgefem>=1.1.1; python_version < '3.14' and (sys_platform == 'darwin' or platform_machine == 'x86_64')",
+]
+# Independent solvers. necpp is GPL-3.0: a test tool only, never a dependency of the wheel.
+crosscheck = ["necpp>=2.4"]
+dev = [
+  { include-group = "test" },
+  { include-group = "lint" },
+  { include-group = "consumers" },
+  { include-group = "crosscheck" },
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/edgecem"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "examples", "scripts", "docs", "README.md", "LICENSE", "CHANGELOG.md"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+extend-select = ["B", "I", "UP", "C4", "SIM", "RET", "PT", "NPY", "RUF", "D", "ARG", "PTH"]
+ignore = [
+  "D105",
+  "D107",
+  "D203",
+  "D213",
+  "RUF001", # Greek letters and minus signs in strings are deliberate
+  "RUF002",
+  "RUF003",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "ARG"]
+"examples/**" = ["D"]
+"scripts/**" = ["D"]
+
+[tool.mypy]
+strict = true
+warn_unreachable = true
+files = ["src/edgecem"]
+
+[[tool.mypy.overrides]]
+module = ["numba.*", "scipy.*", "gmsh.*", "phased_array.*", "metasurface_py.*", "opensatcom.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "edgecem.kernels"
+disallow_untyped_decorators = false
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+filterwarnings = ["error"]
+markers = ["slow: larger reference solutions, minutes rather than seconds"]
