@@ -43,8 +43,16 @@ dependencies = [
 
 [project.optional-dependencies]
 cad = ["gmsh>=4.11"]
+mcp = ["mcp>=1.26,<2"]
 pam = ["phased-array-modeling>=1.5"]
 plot = ["matplotlib>=3.8"]
+
+[project.scripts]
+edgecem-mcp = "edgecem.mcp:main"
+
+# The Agentic Phased Array Builder finds external EM tools through this group.
+[project.entry-points."apab.em_adapters"]
+edgecem = "edgecem.interop.apab:EdgeCEMAdapter"
 
 [project.urls]
 Homepage = "https://github.com/jman4162/EdgeCEM"
@@ -107,7 +115,7 @@ warn_unreachable = true
 files = ["src/edgecem"]
 
 [[tool.mypy.overrides]]
-module = ["numba.*", "scipy.*", "gmsh.*", "phased_array.*", "metasurface_py.*", "opensatcom.*"]
+module = ["numba.*", "scipy.*", "gmsh.*", "phased_array.*", "metasurface_py.*", "opensatcom.*", "mcp.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

@@ -35,6 +35,7 @@ from edgecem.results import (
 from edgecem.sources import PointSources
 
 _MIN_COS = 0.02  # grazing incidence is evaluated no closer than 88.9 degrees
+THIN_LIMIT = 0.07  # largest transmission error at which the sheet model is used quietly
 _FACING = (0.1, 0.3)  # sines between which two wall points start to see each other
 
 
@@ -233,7 +234,8 @@ def cover(
             "radome_passes": len(history),
             "radome_last_change": history[-1],
             "radome_grazing_fraction": grazing,
-            "radome_reciprocity_error": _asymmetry(s, antenna.s),
+            "radome_s_change": float(np.abs(s - antenna.s).max()),
+            "radome_s_asymmetry": float(np.abs((s - antenna.s) - (s - antenna.s).T).max()),
         },
     )
     return RadomeResult(
@@ -243,13 +245,6 @@ def cover(
 
 def _size(j: ComplexArray, m: ComplexArray) -> float:
     return float(np.sqrt(np.sum(np.abs(j) ** 2) + np.sum(np.abs(m) ** 2) / ETA0**2))
-
-
-def _asymmetry(s: ComplexArray, bare: ComplexArray) -> float:
-    """Departure from reciprocity of the change in S, relative to its size."""
-    change = s - bare
-    size = float(np.linalg.norm(change))
-    return float(np.linalg.norm(change - change.T)) / size if size > 1e-12 else 0.0
 
 
 def _check_geometry(antenna: ArrayResult, radome: Radome, notes: list[str]) -> None:
@@ -368,15 +363,14 @@ def cover_thin(
     curvature. It ignores polarization normal to the wall, so it needs a wall much thinner
     than a wavelength. The radome mesh adds to the number of unknowns.
     """
-    lam = wavelength(frequency)
     contrast = sum((x.permittivity - 1) * x.thickness for x in radome.stack.layers)
     if contrast == 0:
         return array.solve(frequency, z0, **options)
-    optical = sum(np.sqrt(x.eps_r) * x.thickness for x in radome.stack.layers)
-    if optical > 0.1 * lam:
+    error = thin_sheet_error(radome.stack, frequency)
+    if error > THIN_LIMIT:
         warnings.warn(
-            f"the wall is {optical / lam:.2f} wavelengths thick inside the dielectric; the "
-            "thin-sheet model is meant for less than 0.1",
+            f"the thin-sheet model misses this wall's transmission by up to {error:.2f} at "
+            "incidence below 60 degrees; it suits thinner or less dense walls",
             AccuracyWarning,
             stacklevel=2,
         )
@@ -385,6 +379,22 @@ def cover_thin(
     on_wall = np.arange(mesh.n_triangles) >= array.mesh.n_triangles
     system = solve_mom(mesh, frequency, sheet_impedance=np.where(on_wall, zs, 0.0), **options)
     return ArrayResult(replace(array, mesh=mesh), system, z0)
+
+
+def thin_sheet_error(stack: LayerStack, frequency: float, up_to: float = np.pi / 3) -> float:
+    """Largest error of the impedance-sheet model's transmission coefficient for a flat wall.
+
+    Compared with the exact layered result for both polarizations at incidence angles from
+    zero to ``up_to`` radians, with phase referred to the middle of the wall.
+    """
+    k = wavenumber(frequency)
+    c = np.cos(np.linspace(0, up_to, 13))
+    exact = stack.response(frequency, c)
+    centre = np.exp(1j * k * c * stack.thickness)
+    y = 1j * k * sum((x.permittivity - 1) * x.thickness for x in stack.layers)
+    te = np.abs(2 * c / (2 * c + y) - exact.t_te * centre)
+    tm = np.abs(2 / (2 + y * c) - exact.t_tm * centre)
+    return float(max(te.max(), tm.max()))
 
 
 @dataclass(frozen=True)

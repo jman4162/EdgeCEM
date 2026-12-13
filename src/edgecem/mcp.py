@@ -1,0 +1,220 @@
+"""MCP server that lets an agent plan and run installed-array simulations.
+
+Start it with ``edgecem-mcp --workspace DIR``. The agent describes the problem; the planner
+decides how to split it and which solver each part gets. Files are read and written only
+inside the workspace.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import threading
+from pathlib import Path
+from typing import Annotated, Any
+
+import anyio
+import numpy as np
+from mcp.server.fastmcp import FastMCP
+from pydantic import Field
+
+from edgecem import planner
+from edgecem.layers import Layer, LayerStack
+from edgecem.problem import LayerSpec, Problem
+
+EXAMPLE: dict[str, Any] = {
+    "frequencies_hz": [10e9],
+    "array": {
+        "element": {"type": "dipole"},
+        "nx": 4,
+        "ny": 4,
+        "dx_m": 0.015,
+        "dy_m": 0.015,
+        "z0_ohm": 70.0,
+        "ground_spacing_m": 0.0075,
+    },
+    "radome": {
+        "shape": "dome",
+        "radius_m": 0.075,
+        "layers": [
+            {"thickness_m": 0.0009, "eps_r": 4.0, "loss_tangent": 0.01},
+            {"thickness_m": 0.0054, "eps_r": 1.1, "loss_tangent": 0.002},
+            {"thickness_m": 0.0009, "eps_r": 4.0, "loss_tangent": 0.01},
+        ],
+    },
+    "platform": {
+        "shape": "cylinder",
+        "radius_m": 0.045,
+        "length_m": 0.24,
+        "axis": "x",
+        "center_m": [0.0, 0.0, -0.075],
+    },
+    "scan": {"theta_deg": [0, 20, 40], "phi_deg": [0, 90]},
+    "accuracy_db": 1.5,
+}
+
+_solver = threading.Lock()  # one solve at a time: each may use half the machine's memory
+
+
+def create_server(workspace: str | Path) -> FastMCP:
+    """Build the server; every file path is resolved inside ``workspace``."""
+    root = Path(workspace).expanduser().resolve()
+    server = FastMCP(
+        "edgecem",
+        instructions=(
+            "Finite and installed phased arrays by method of moments, physical optics and a "
+            "coupled radome model. Call edgecem_capabilities first, then edgecem_plan to see "
+            "how a problem would be split and what it costs, then edgecem_run. The planner "
+            "refuses problems it cannot solve to the stated accuracy_db. Report expected_error_db "
+            "and any failed_checks with the numbers; a status of 'suspect' means do not rely "
+            "on them."
+        ),
+    )
+
+    def inside(name: str) -> Path:
+        path = (root / name).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError(f"{name!r} is outside the workspace {root}")
+        return path
+
+    def localize(problem: Problem) -> Problem:
+        data = problem.to_dict()
+        platform = data.get("platform") or {}
+        if platform.get("path"):
+            path = inside(platform["path"])
+            if not path.is_file():
+                raise ValueError(f"no file {platform['path']!r} in the workspace")
+            platform["path"] = str(path)
+        return Problem.from_dict(data)
+
+    @server.tool()
+    async def edgecem_capabilities() -> dict[str, Any]:
+        """List solvers with their measured errors, supported shapes, limits and an example."""
+        methods = (
+            planner.MOM,
+            planner.LOCAL_WALL,
+            planner.LOCAL_WALL_OGIVE,
+            planner.SHEET,
+            planner.PO,
+        )
+        return {
+            "methods": [
+                {
+                    "name": m.name,
+                    "main_beam_error_db": m.error_db,
+                    "evidence": m.evidence,
+                    "approximations": list(m.approximations),
+                    "pointing": m.pointing,
+                }
+                for m in methods
+            ],
+            "elements": ["dipole", "vivaldi"],
+            "radomes": ["flat", "dome", "ogive"],
+            "platforms": ["plate", "box", "cylinder", "sphere", "file"],
+            "not_supported": [
+                "antennas printed on dielectric substrates",
+                "frequency-selective radomes",
+                "edge diffraction and creeping waves in physical optics",
+                "a platform reflecting back into the array, unless it is solved in full",
+            ],
+            "workspace": str(root),
+            "example_problem": EXAMPLE,
+        }
+
+    @server.tool()
+    async def edgecem_plan(problem: Problem) -> dict[str, Any]:
+        """Split a problem into domains and choose solvers, without solving anything.
+
+        Returns the chosen split with expected error, unknowns, memory and time, and every
+        alternative with the reason it was not chosen. ``feasible`` is false when no supported
+        split meets accuracy_db within the limits.
+        """
+        return await _guard(lambda: planner.plan(localize(problem)).to_dict())
+
+    @server.tool()
+    async def edgecem_run(
+        problem: Problem,
+        run_id: Annotated[
+            str, Field(description="Folder name for the result files; letters, digits, - and _")
+        ] = "run",
+    ) -> dict[str, Any]:
+        """Plan and solve a problem, check the result, and write its files.
+
+        Returns scan results per frequency and plane, the radome's effect if there is one, and
+        ``status``: "ok", or "suspect" with ``failed_checks``. Files: summary.json,
+        problem.json, Touchstone S-parameters and a far-field table per frequency. Runs take
+        seconds to minutes; edgecem_plan gives an estimate.
+        """
+
+        def work() -> dict[str, Any]:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
+                raise ValueError("run_id may hold only letters, digits, - and _, up to 64")
+            with _solver:
+                return planner.run(localize(problem), inside(run_id)).summary
+
+        return await _guard(work)
+
+    @server.tool()
+    async def edgecem_wall_response(
+        layers: list[LayerSpec],
+        frequencies_hz: list[float],
+        incidence_deg: Annotated[
+            list[float], Field(description="Angles from the wall normal, 0 to 89")
+        ],
+    ) -> dict[str, Any]:
+        """Exact transmission loss and phase of a flat layered wall, to size a radome quickly."""
+
+        def work() -> dict[str, Any]:
+            if not all(0 <= a <= 89 for a in incidence_deg):
+                raise ValueError("incidence_deg must lie between 0 and 89")
+            stack = LayerStack([Layer(x.thickness_m, x.eps_r, x.loss_tangent) for x in layers])
+            cosines = np.cos(np.radians(incidence_deg))
+            rows = []
+            for f in frequencies_hz:
+                w = stack.response(f, cosines)
+                rows += [
+                    {
+                        "frequency_hz": f,
+                        "incidence_deg": float(a),
+                        "loss_te_db": float(-20 * np.log10(abs(w.t_te[i]))),
+                        "loss_tm_db": float(-20 * np.log10(abs(w.t_tm[i]))),
+                        "reflection_te": float(abs(w.r_te[i])),
+                        "reflection_tm": float(abs(w.r_tm[i])),
+                        "insertion_phase_te_deg": float(np.degrees(np.angle(w.t_te[i]))),
+                        "insertion_phase_tm_deg": float(np.degrees(np.angle(w.t_tm[i]))),
+                    }
+                    for i, a in enumerate(incidence_deg)
+                ]
+            return {"thickness_m": stack.thickness, "response": rows}
+
+        return await _guard(work)
+
+    return server
+
+
+async def _guard(work: Any) -> dict[str, Any]:
+    """Run in a worker thread and turn errors into a message the agent can act on."""
+    try:
+        result: dict[str, Any] = await anyio.to_thread.run_sync(work)
+    except (ValueError, TypeError, MemoryError, RuntimeError, OSError, ImportError) as error:
+        return {"status": "failed", "error": str(error)}
+    return result
+
+
+def main() -> None:
+    """Serve over standard input and output."""
+    parser = argparse.ArgumentParser(prog="edgecem-mcp", description=__doc__)
+    parser.add_argument(
+        "--workspace",
+        default=os.environ.get("EDGECEM_WORKSPACE", "edgecem_workspace"),
+        help="folder for input and result files (default: $EDGECEM_WORKSPACE, "
+        "else ./edgecem_workspace)",
+    )
+    folder = Path(parser.parse_args().workspace)
+    folder.mkdir(parents=True, exist_ok=True)
+    create_server(folder).run()
+
+
+if __name__ == "__main__":
+    main()

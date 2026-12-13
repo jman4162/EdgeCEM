@@ -102,7 +102,9 @@ def test_lossless_wall_conserves_power_and_a_lossy_one_absorbs(array):
 
 def test_change_in_s_is_nearly_reciprocal(array):
     c = cover(array, Radome.flat(THIN, 2.6, 2.6, 0.8, 0.14))
-    assert 0 < c.diagnostics.details["radome_reciprocity_error"] < 0.1
+    d = c.diagnostics.details
+    assert 0 < d["radome_s_asymmetry"] < 0.01
+    assert d["radome_s_asymmetry"] < 0.1 * d["radome_s_change"]
 
 
 @pytest.mark.parametrize("shape", ["flat", "dome"])
@@ -153,3 +155,23 @@ def test_diagnostics_say_the_result_is_approximate(array):
     assert d.fidelity == "hybrid"
     assert any("locally flat" in a for a in d.approximations)
     json.dumps(d.to_dict())
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("wall", "length", "loss_db", "pointing_deg"),
+    [
+        (LayerStack([Layer(0.02, 2.5)]), 3.0, 0.08, 0.3),
+        (LayerStack([Layer(0.02, 2.5)]), 5.0, 0.15, 1.1),
+        (LayerStack([Layer(0.03, 4.0)]), 5.0, 0.6, 4.2),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:the thin-sheet model misses")
+def test_ogive_error_stays_within_what_the_docs_state(array, wall, length, loss_db, pointing_deg):
+    """Measured limits of the wall model on ogives, against the full-wave sheet."""
+    ogive = Radome.ogive(wall, 1.8, length, 0.14).translate((0, 0, -0.3))
+    full, fast = cover_thin(array.array, ogive, F, 70.0), cover(array, ogive)
+    for phi in (0, 90):
+        a, b = (compare(array, r, [0, 15, 30, 45], phi) for r in (full, fast))
+        assert np.abs(a.insertion_loss - b.insertion_loss).max() < loss_db
+        assert np.abs(a.boresight_error - b.boresight_error).max() < pointing_deg
