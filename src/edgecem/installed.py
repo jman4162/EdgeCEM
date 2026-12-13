@@ -7,13 +7,14 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from edgecem.array import ArrayBehaviour, ArrayResult, FiniteArray
 from edgecem.constants import wavelength
 from edgecem.mesh import Mesh, clearance, merge
 from edgecem.mom import solve_mom
 from edgecem.po import POResult, solve_po
-from edgecem.results import AccuracyWarning, ComplexArray, Diagnostics
+from edgecem.results import AccuracyWarning, ComplexArray, Diagnostics, FloatArray
 from edgecem.sources import PointSources
 
 
@@ -86,7 +87,7 @@ def install(antenna: ArrayBehaviour, platform: Mesh) -> InstalledResult:
             "optics ignores the strong coupling there"
         )
         warnings.warn(notes[-1], AccuracyWarning, stacklevel=2)
-    po = solve_po(platform, antenna.frequency, antenna.sources(), antenna.array.positions)
+    po = solve_po(platform, antenna.frequency, antenna.sources(), _ray_origins(antenna.array))
     reaction = antenna.reaction(po.currents)
     worst = float(np.abs(reaction).max())
     if worst > 0.1:
@@ -114,6 +115,29 @@ def install(antenna: ArrayBehaviour, platform: Mesh) -> InstalledResult:
         },
     )
     return InstalledResult(antenna, po, reaction, report)
+
+
+def _ray_origins(array: FiniteArray) -> FloatArray:
+    """Where each element's shadow rays start: the middle of the metal around its port.
+
+    This is the port itself for a dipole. A Vivaldi radiates from above its feed, so rays from
+    the port would put surfaces near its base in shadow. Every triangle belongs to the nearest
+    port, which works for connected elements and for arrays facing any way.
+    """
+    mesh = array.mesh
+    ports = mesh.port_positions
+    if len(ports) == 0:
+        return ports.copy()
+    at_port = np.unique(np.concatenate([p.edges.ravel() for p in mesh.ports]))
+    regions = np.unique(mesh.tags[np.any(np.isin(mesh.triangles, at_port), axis=1)])
+    element = np.isin(mesh.tags, regions)
+    centres, areas = mesh.centroids[element], mesh.areas[element]
+    owner = cKDTree(ports).query(centres)[1]
+    total = np.bincount(owner, areas, len(ports))
+    out: FloatArray = np.column_stack(
+        [np.bincount(owner, areas * centres[:, i], len(ports)) / total for i in range(3)]
+    )
+    return out
 
 
 def solve_installed(

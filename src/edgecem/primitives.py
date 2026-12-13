@@ -12,6 +12,12 @@ from scipy.spatial import cKDTree
 from edgecem.mesh import FloatArray, Mesh, Port, grid_triangles, merge, stitch
 
 
+def _positive(**values: float) -> None:
+    for name, val in values.items():
+        if not (math.isfinite(val) and val > 0):
+            raise ValueError(f"{name} must be positive and finite, got {val!r}")
+
+
 def _divisions(length: float, max_edge: float) -> int:
     return max(1, math.ceil(length / max_edge - 1e-9))
 
@@ -33,6 +39,7 @@ def plate(lx: float, ly: float, max_edge: float, name: str = "plate") -> Mesh:
     ``max_edge`` bounds the sides of the underlying squares; diagonals are longer by up
     to a factor of sqrt(2).
     """
+    _positive(lx=lx, ly=ly, max_edge=max_edge)
     nx, ny = _divisions(lx, max_edge), _divisions(ly, max_edge)
     v, t = _grid(np.linspace(-lx / 2, lx / 2, nx + 1), np.linspace(-ly / 2, ly / 2, ny + 1))
     return Mesh(v, t, regions=(name,))
@@ -94,6 +101,7 @@ def ground_plane(
 
 def box(lx: float, ly: float, lz: float, max_edge: float, name: str = "box") -> Mesh:
     """Closed box centred on the origin with outward normals."""
+    _positive(lx=lx, ly=ly, lz=lz, max_edge=max_edge)
     top = plate(lx, ly, max_edge).translate((0, 0, lz / 2))
     side_x = plate(lz, ly, max_edge).rotate("y", 90).translate((lx / 2, 0, 0))
     side_y = plate(lx, lz, max_edge).rotate("x", -90).translate((0, ly / 2, 0))
@@ -110,6 +118,7 @@ def box(lx: float, ly: float, lz: float, max_edge: float, name: str = "box") -> 
 
 def sphere(radius: float, max_edge: float, name: str = "sphere") -> Mesh:
     """Geodesic sphere centred on the origin with outward normals."""
+    _positive(radius=radius, max_edge=max_edge)
     g = (1 + 5**0.5) / 2
     v = np.array(
         [
@@ -180,6 +189,7 @@ def revolve(profile: ArrayLike, max_edge: float, name: str = "surface") -> Mesh:
 
 def cylinder(radius: float, length: float, max_edge: float, name: str = "cylinder") -> Mesh:
     """Closed circular cylinder along z, centred on the origin, outward normals."""
+    _positive(radius=radius, length=length, max_edge=max_edge)
     h = length / 2
     return revolve([(0, -h), (radius, -h), (radius, h), (0, h)], max_edge, name)
 
@@ -189,8 +199,9 @@ def strip_dipole(length: float, width: float, segments: int = 20, name: str = "e
 
     A strip of width ``w`` behaves like a round wire of radius ``w / 4``.
     """
-    if segments % 2:
-        raise ValueError("segments must be even so that an edge falls at the feed")
+    _positive(length=length, width=width)
+    if segments < 2 or segments % 2:
+        raise ValueError("segments must be a positive even integer so an edge falls at the feed")
     xs = np.linspace(-length / 2, length / 2, segments + 1)
     v, t = _grid(xs, np.array([-width / 2, width / 2]))
     mid = segments // 2
@@ -204,6 +215,9 @@ def strip_monopole(height: float, width: float, segments: int = 10, name: str = 
     Merge it with a ground plane that has a mesh edge along the base; the port then
     drives the junction between them.
     """
+    _positive(height=height, width=width)
+    if segments < 1:
+        raise ValueError("segments must be at least 1")
     zs = np.linspace(0, height, segments + 1)
     v, t = _grid(np.array([-width / 2, width / 2]), zs)
     v = v[:, [0, 2, 1]]
@@ -217,6 +231,7 @@ def loaded_patch(lx: float, ly: float, max_edge: float, name: str = "patch") -> 
     This is the air-spaced RIS cell: the port holds the tunable load (a varactor or
     switch) that bridges the two halves.
     """
+    _positive(lx=lx, ly=ly, max_edge=max_edge)
     nx, ny = 2 * _divisions(lx / 2, max_edge), _divisions(ly, max_edge)
     v, t = _grid(np.linspace(-lx / 2, lx / 2, nx + 1), np.linspace(-ly / 2, ly / 2, ny + 1))
     col = nx // 2 + np.arange(ny + 1) * (nx + 1)
@@ -272,11 +287,13 @@ def vivaldi(
     name : str
         Region name.
     """
+    _positive(pitch=pitch, length=length, mouth=mouth, slot=slot, max_edge=max_edge)
     half = 0.5 * (pitch if fin_width is None else fin_width)
     cw, ch = cavity if cavity is not None else (0.6 * pitch, 0.5 * pitch)
     hb = 0.1 * pitch if backshort is None else backshort
     zc = hb + ch
     bridge = slot if bridge is None else bridge
+    _positive(half=half, cavity_width=cw, cavity_height=ch, backshort=hb, bridge=bridge)
     z0 = zc + bridge
     z1 = z0 + bridge
     zt = z1 if taper_start is None else taper_start
@@ -289,7 +306,11 @@ def vivaldi(
     def opening(z: float) -> float:
         if z <= zt:
             return slot / 2
-        f = (math.exp(opening_rate * (z - zt) / (length - zt)) - 1) / (math.exp(opening_rate) - 1)
+        t = (z - zt) / (length - zt)
+        if abs(opening_rate) < 1e-9:
+            f = t
+        else:
+            f = (math.exp(opening_rate * t) - 1) / (math.exp(opening_rate) - 1)
         return slot / 2 + (mouth - slot) / 2 * f
 
     def row_points(inner: float, outer: float) -> list[float]:

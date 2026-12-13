@@ -48,6 +48,8 @@ def test_touchstone_round_trip_through_phased_array_modeling(tmp_path, n):
 def test_touchstone_rejects_a_wrong_port_count(tmp_path):
     with pytest.raises(ValueError, match="does not match"):
         write_touchstone(tmp_path / "a.s2p", [1e9], np.zeros((1, 3, 3)))
+    out = write_touchstone(tmp_path / "antenna.step", [1e9], np.zeros((1, 2, 2)))
+    assert out.name == "antenna.step.s2p"
 
 
 def test_phased_array_modeling_reproduces_the_scanned_gain(array, patterns):
@@ -80,6 +82,18 @@ def test_opensatcom_reads_the_same_gain(array, patterns, tmp_path):
         co, _ = array.far_field(array.steering_weights(th[0], ph[0]), th, ph).co_cross()
         want = 10 * np.log10(4 * np.pi * abs(co[0, 0]) ** 2 / ETA0)
         assert got == pytest.approx(want, abs=0.1)
+    bad = patterns.__class__(
+        patterns.frequency,
+        patterns.theta,
+        patterns.phi,
+        patterns.f_theta,
+        patterns.f_phi,
+        patterns.positions,
+        np.eye(patterns.n_ports, dtype=complex) * 1.1,
+        patterns.z0,
+    )
+    with pytest.raises(ValueError, match="non-passive"):
+        write_npz(tmp_path / "bad", bad)
 
 
 def test_metasurface_states_map_onto_loads():

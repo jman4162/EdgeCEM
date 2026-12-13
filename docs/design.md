@@ -54,9 +54,21 @@ For each port separately:
 
 Neither reciprocity nor power balance is enforced, so both are real checks. The wall's own
 re-illumination uses a window that fades out sources near the plane of the observing triangle,
-from 0.1 to 0.3 in the sine of the angle. Those limits are a choice; on
-ogives, halving or doubling them moved insertion loss by less than 0.1 dB and boresight error by
-up to 0.4 degrees.
+from 0.1 to 0.3 in the sine of the angle. Those limits are a choice. Halving or doubling them
+moved insertion loss by at most 0.25 dB and boresight error by at most 2 degrees for the walls the
+planner accepts, half-wave ones included.
+
+Walls that reflect strongly are another matter. The same change moved a quarter-wave wall by 1.3 dB
+and 14 degrees, and closed shells show errors of 1 dB and more, because each wave thrown back
+across the radome carries the locally flat error again. `reflects_too_much` therefore sets a limit
+on the field reflected by the flat wall:
+
+- 0.35 head-on, or 0.1 if reflection falls as incidence steepens, which marks a wall tuned past
+  half a wavelength;
+- 0.6 anywhere within 60 degrees.
+
+The limits were fitted to closed shells of 18 walls, 13 of which pass, and are not derived from
+theory. `cover` warns outside them and the planner refuses.
 
 ## Physical optics
 
@@ -71,10 +83,10 @@ Distances are in wavelengths at the lowest frequency, and from the face of a rad
 
 | Solver | Error it states | Refused when |
 |---|---|---|
-| MoM | 0.2 dB | memory or time limit exceeded |
-| Thin-sheet radome | 0.3 dB | the sheet's transmission is off by more than 0.07 below 60° incidence, or it touches the array |
-| Locally flat radome | 0.5 dB, ogive 0.8 dB | closer than 0.5 to the array, or radius below 1.5 |
-| PO platform | 0.7 dB; 1.5 dB unless a ground plane reaches 0.1 beyond the outer cells | closer than 0.5 to the array, smaller than 3 by 1.5, or within 75° of the array's forward axis |
+| MoM | 0.2 dB | memory, mesh-size or time limit exceeded |
+| Thin-sheet radome | 0.3 dB | the sheet's transmission is off by more than 0.07 up to the commanded scan angle (at least 60°), or it touches the array |
+| Locally flat radome | 0.6 dB; 0.8 dB for ogives and for domes of radius below 2 | the wall reflects too much (above), closer than 0.5 to the array, radius below 1.5 (ogive 1.8), flat panel smaller than the array, or dome rim inside the commanded scan |
+| PO platform | 0.7 dB; 1.5 dB unless a ground plane reaches 0.1 beyond the outer cells | closer than 0.5 to the array, smaller than 3 by 1.5, within 75° of broadside, or within 30° of any commanded scan beam |
 
 Whatever the solver, a mounting is refused when the array or radome is inside a closed platform,
 when the platform touches or cuts through the array, or when the radome's face is within 0.03 of
@@ -86,14 +98,22 @@ and it fits the limits; the fastest valid one runs. The rest are returned with t
 each. The stated errors are for gain in the main beam. Sidelobes, shadow regions and pointing
 are worse.
 
+The 30° between a beam and the platform is cautious. Against the full solution, a 4x4 array
+above a cylinder stayed within 0.5 dB with the beam 22° from it, and beside a bulkhead within
+0.3 dB at 31°. With the beam on the bulkhead the error passed 1 dB.
+
 `radome_effect` and `platform_effect` in the results compare the complete problem with the same
 problem less that one part.
 
-After a run the planner checks power balance, convergence, the radome's reciprocity, the share of
-grazing incidence and the platform's reaction. Any failure makes the status `suspect`.
+After a run the planner checks power balance (including passivity and finiteness), convergence,
+the radome's reciprocity, the share of grazing incidence, whether physical optics lit any part of
+the platform, and the platform's reaction. Any failure makes the status `suspect`. `radome_effect`
+also sets `boresight_error_reliable: false`, with a note on how far off it has been, unless the
+wall was solved in the array's matrix.
 
-The unknown count is exact because the meshes are built during planning. Run times are estimates
-from one laptop and can be off by a factor of two or three elsewhere.
+The unknown count is exact when meshes are built during planning; problems whose analytical
+triangle estimate already exceeds the meshing or memory limits are refused before building meshes.
+Run times are estimates from one laptop and can be off by a factor of two or three elsewhere.
 
 ## Decisions
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -21,13 +23,17 @@ def write_touchstone(
     data = data[None] if data.ndim == 2 else data
     if data.ndim != 3 or data.shape[0] != len(f) or data.shape[1] != data.shape[2]:
         raise ValueError(f"s must have shape (n_frequencies, n, n), got {data.shape}")
-    if np.any(np.diff(f) <= 0):
-        raise ValueError("frequencies must increase")
+    if data.shape[1] < 1:
+        raise ValueError("s must have at least one port")
+    if not (math.isfinite(z0) and z0 > 0):
+        raise ValueError("z0 must be positive and finite")
+    if not np.all(np.isfinite(f)) or np.any(f <= 0) or np.any(np.diff(f) <= 0):
+        raise ValueError("frequencies must be positive, finite and strictly increasing")
     n = data.shape[1]
     out = Path(path)
     suffix = f".s{n}p"
     if out.suffix.lower() != suffix:
-        if out.suffix.lower().startswith(".s") and out.suffix.lower().endswith("p"):
+        if re.fullmatch(r"\.s\d+p", out.suffix.lower()):
             raise ValueError(f"{out.name} does not match a {n}-port network ({suffix})")
         out = out.with_name(out.name + suffix)
     lines = [f"! {line}" for line in comment.splitlines()]

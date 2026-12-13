@@ -17,7 +17,7 @@ pytest.importorskip("gmsh")
 sys.path.insert(0, str(Path(__file__).parent.parent / "examples"))
 from _aircraft import write_aircraft
 
-pytestmark = pytest.mark.slow
+pytestmark = [pytest.mark.slow, pytest.mark.filterwarnings("ignore:closed conductor")]
 DIPOLE = strip_dipole(0.46, 0.02, 8)  # lengths in wavelengths
 
 

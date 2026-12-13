@@ -7,7 +7,7 @@ from edgecem.array import FiniteArray
 from edgecem.constants import C0
 from edgecem.layers import Layer, LayerStack
 from edgecem.primitives import plate, strip_dipole
-from edgecem.radome import Radome, compare, cover, cover_thin
+from edgecem.radome import Radome, compare, cover, cover_thin, reflects_too_much
 from edgecem.results import AccuracyWarning
 from edgecem.verify.shell import centred_dipole_impedance_change, dipole_in_shell
 from two_sheets import TwoSheets, solve_with_two_sheets
@@ -30,8 +30,13 @@ def short_dipole(position):
     return FiniteArray.from_positions(e, [position]).solve(F, 50.0)
 
 
-def shell_error(wall, radius, position, **options):
-    """Worst-plane RMS error in decibels of the change a closed shell makes to the pattern."""
+def shell_error(wall, radius, position, nulls=False, **options):
+    """Worst-plane RMS error in decibels of the change a closed shell makes to the pattern.
+
+    Directions count when the exact field is within 10 dB of its peak both without the shell and
+    with it. ``nulls`` drops the second condition. Then one direction where the shell cancels the
+    field can outweigh all the others.
+    """
     th = np.radians(np.arange(0, 181, 3.0))
     bare = short_dipole(position)
     covered = cover(bare, Radome.dome(wall, radius, 0.2, np.pi), **options)
@@ -54,6 +59,7 @@ def shell_error(wall, radius, position, **options):
             for r, i in zip((covered, bare), feed, strict=True)
         ]
         lit = exact[1] > 0.1 * exact[1].max()
+        lit &= nulls | (exact[0] > 0.1 * exact[0].max())
         ratio = (got[0] / got[1]) / (exact[0] / exact[1])
         errors.append(np.sqrt(np.mean((10 * np.log10(ratio[lit])) ** 2)))
     return max(errors)
@@ -75,6 +81,50 @@ def test_transparent_radome_changes_nothing(array):
 @pytest.mark.parametrize("position", [(0, 0, 0), (0, 0, 1.5), (0, 1.5, 0)])
 def test_pattern_through_a_closed_shell_matches_the_exact_series(wall, limit, position):
     assert shell_error(wall, 3.0, position) < limit
+
+
+@pytest.mark.parametrize(
+    "wall",
+    [
+        WALL,
+        SANDWICH,
+        LayerStack.half_wave(F, 4.0),
+        LayerStack([Layer(0.04, 4.0)]),
+        LayerStack([Layer(0.24, 4.0)]),
+    ],
+    ids=["thin", "sandwich", "half-wave", "head-on limit", "oblique limit"],
+)
+def test_planner_error_holds_between_whole_radii(wall):
+    """Supports 0.6 dB from radius 2, and 0.8 dB from 1.5, for walls within the limits."""
+    assert reflects_too_much(wall, F) is None
+    for radius, limit in ((1.5, 0.8), (1.7, 0.8), (2.0, 0.6), (2.3, 0.6), (2.5, 0.6)):
+        assert shell_error(wall, radius, (0, 0, radius / 2)) < limit, radius
+
+
+@pytest.mark.parametrize(
+    "wall",
+    [
+        LayerStack([Layer(0.08, 4.0)]),
+        LayerStack([Layer(0.125, 4.0)]),
+        LayerStack([Layer(0.29, 4.0)]),
+        LayerStack.a_sandwich(Layer(0.03, 4.0), Layer(0.24, 1.1)),
+    ],
+    ids=["dense", "quarter-wave", "past half-wave", "wide core"],
+)
+def test_walls_that_reflect_too_much_warn(array, wall):
+    """Closed shells of these walls were wrong by 0.8 to 2.5 dB."""
+    assert "reflects" in reflects_too_much(wall, F)
+    with pytest.warns(AccuracyWarning, match="head-on"):
+        cover(array, Radome.dome(wall, 2.2, 0.2))
+
+
+@pytest.mark.filterwarnings("ignore:the wall reflects")
+def test_reflection_limit_is_there_for_a_reason():
+    worst = max(
+        shell_error(LayerStack([Layer(0.125, 4.0)]), 2.15, p)
+        for p in ((0, 0, 0), (0, 0, 1.075), (0, 1.075, 0), (0, 0.86, 0.645))
+    )
+    assert worst > 1.0
 
 
 def test_coupling_is_needed_for_an_off_centre_source():
@@ -133,6 +183,7 @@ def test_boresight_error_is_odd_in_scan_under_a_symmetric_ogive(array):
     assert len(json.loads(json.dumps(r.to_dict()))["scan"]) == 3
 
 
+@pytest.mark.filterwarnings("ignore:the wall reflects")
 def test_layer_order_matters_and_follows_the_normals(array):
     outward = LayerStack([Layer(0.03, 6.0, 0.05), Layer(0.12, 1.2)])
     a = cover(array, Radome.flat(outward, 2.6, 2.6, 0.8, 0.14))
@@ -198,3 +249,45 @@ def test_sandwich_ogive_matches_two_sheets_solved_in_full(array, length):
         a, b = (compare(array, r, [0, 15, 30, 45], phi) for r in (full, fast))
         assert np.abs(a.insertion_loss - b.insertion_loss).max() < 0.35
         assert np.abs(a.boresight_error - b.boresight_error).max() < 2.5
+
+
+def test_grazing_fraction_zero_first_pass_is_preserved():
+    from edgecem.radome import _Wall
+
+    wall = _Wall(WALL, F, np.array([[0.0, 0.0, 1.0]]), np.array([1.0]))
+    assert wall.grazing_fraction is None
+    wall._record_grazing(np.array([[1.0]]), np.array([[1.0]]))
+    assert wall.grazing_fraction == 0.0
+    # a steep second pass must not overwrite pass 1's 0.0
+    wall._record_grazing(np.array([[1.0]]), np.array([[0.1]]))
+    assert wall.grazing_fraction == 0.0
+
+
+@pytest.mark.slow
+@pytest.mark.filterwarnings("ignore:the wall reflects")
+def test_window_choice_matters_little_unless_the_wall_reflects_strongly(array, monkeypatch):
+    """Supports the window paragraph in docs/design.md."""
+
+    def shift(wall, shape):
+        seen = []
+        for window in ((0.1, 0.3), (0.05, 0.15), (0.2, 0.6)):
+            monkeypatch.setattr("edgecem.radome._FACING", window)
+            cuts = [compare(array, cover(array, shape(wall)), [0, 15, 30, 45], p) for p in (0, 90)]
+            seen.append(
+                [
+                    np.ravel([getattr(c, n) for c in cuts])
+                    for n in ("insertion_loss", "boresight_error")
+                ]
+            )
+        return np.abs(np.array(seen[1:]) - seen[0]).max(axis=(0, 2))
+
+    def ogive(wall):
+        return Radome.ogive(wall, 2.0, 5.0, 0.15).translate((0, 0, -0.4))
+
+    for permittivity in (2.5, 4.0, 9.0):
+        loss, pointing = shift(LayerStack.half_wave(F, permittivity), ogive)
+        assert loss < 0.25, permittivity
+        assert pointing < 2.0, permittivity
+    loss, pointing = shift(LayerStack([Layer(0.125, 4.0)]), ogive)
+    assert loss > 1.0
+    assert pointing > 10.0

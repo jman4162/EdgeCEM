@@ -74,7 +74,9 @@ def static_potentials(r, v, normal):
         r_minus = math.sqrt(r0_sq + s_minus * s_minus)
         r_plus = math.sqrt(r0_sq + s_plus * s_plus)
         if r0_sq > 1e-24 * length * length:
-            if s_plus + s_minus >= 0:
+            if s_minus < 0.0 < s_plus:
+                f = math.log((r_plus + s_plus) * (r_minus - s_minus) / r0_sq)
+            elif s_plus + s_minus >= 0.0:
                 f = math.log((r_plus + s_plus) / (r_minus + s_minus))
             else:
                 f = math.log((r_minus - s_minus) / (r_plus - s_plus))

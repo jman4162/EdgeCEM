@@ -185,7 +185,7 @@ class IlluminatedRIS:
         for offset in np.exp(2j * np.pi * np.arange(64) / 64):
             pick = np.argmax(np.real(np.conj(want * offset)[:, None] * gamma[None, :]), axis=1)
             total = abs(np.sum(np.conj(want) * gamma[pick]))
-            if total > best_sum:
+            if total > best_sum * (1 + 1e-9):  # ties go to the first offset on every machine
                 best, best_sum = pick, total
         return best
 

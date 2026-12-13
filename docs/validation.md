@@ -61,9 +61,18 @@ Level V2 for spherical shells, V1 for other shapes (exact shell series, full-wav
 | Check | Reference | Target | Measured | |
 |---|---|---|---|---|
 | Flat lossy wall, both polarizations | Closed-form slab | 1e-10 | 2e-16 | met |
-| Dipole in a closed monolithic shell of radius 2, 3 and 4 wavelengths, worst of three positions | Exact modal series | < 0.3 dB RMS | 0.26, 0.19, 0.16 dB | met |
-| Dipole in a closed A-sandwich shell of radius 2, 3 and 4 wavelengths, worst of three positions | Exact modal series | < 0.3 dB RMS | 0.36, 0.22, 0.18 dB | **missed** |
-| Dipole in a closed half-wave shell of radius 2, 3 and 4 wavelengths, worst of three positions | Exact modal series | < 0.3 dB RMS | 0.43, 0.31, 0.25 dB | **missed** |
+| Dipole in a closed thin monolithic shell, 8 radii from 2 to 4, 4 positions | Exact modal series | < 0.3 dB RMS | at most 0.36 dB, median 0.16 dB | **missed** |
+| Same, 4 radii from 1.5 to 1.85 | Exact modal series | none set | at most 0.63 dB, median 0.27 dB |  |
+| Dipole in a closed A-sandwich shell, 8 radii from 2 to 4, 4 positions | Exact modal series | < 0.3 dB RMS | at most 0.36 dB, median 0.09 dB | **missed** |
+| Same, 4 radii from 1.5 to 1.85 | Exact modal series | none set | at most 0.57 dB, median 0.16 dB |  |
+| Dipole in a closed half-wave shell, 8 radii from 2 to 4, 4 positions | Exact modal series | < 0.3 dB RMS | at most 0.47 dB, median 0.18 dB | **missed** |
+| Same, 4 radii from 1.5 to 1.85 | Exact modal series | none set | at most 0.57 dB, median 0.29 dB |  |
+| Dipole in a closed dense monolithic, at the planner's head-on limit, shell, 8 radii from 2 to 4, 4 positions | Exact modal series | < 0.3 dB RMS | at most 0.40 dB, median 0.21 dB | **missed** |
+| Same, 4 radii from 1.5 to 1.85 | Exact modal series | none set | at most 0.75 dB, median 0.36 dB |  |
+| Dipole in a closed detuned half-wave, near the oblique limit, shell, 8 radii from 2 to 4, 4 positions | Exact modal series | < 0.3 dB RMS | at most 0.51 dB, median 0.21 dB | **missed** |
+| Same, 4 radii from 1.5 to 1.85 | Exact modal series | none set | at most 0.59 dB, median 0.40 dB |  |
+| Thin monolithic shell, all 12 radii, counting directions where the shell cancels the field | Exact modal series | none set | at most 3.16 dB, median 0.18 dB |  |
+| Quarter-wave shell, which the planner refuses, 8 radii from 2 to 4 | Exact modal series | none set | at most 1.41 dB, median 0.54 dB |  |
 | Same, off-centre, with and without the reflected field returning | Exact modal series | none set | 1.30 dB one-way, 0.14 dB two-way |  |
 | Change in the centred dipole's impedance, over its resistance | Exact modal series | same trend and size | within 0.038 | met |
 | 3x3 array under a low-contrast dome, scanned to 45 degrees | Wall inside the moment-method matrix | published | insertion loss within 0.01 of up to 0.17 dB; boresight error within 0.0 of up to 0.5 degrees; S within 0.0016 of a 0.0509 change |  |
@@ -73,6 +82,9 @@ Level V2 for spherical shells, V1 for other shapes (exact shell series, full-wav
 | 3x3 array under a sandwich dome, scanned to 45 degrees | Both skins as sheets inside the moment-method matrix | published | insertion loss within 0.08 of up to 0.09 dB; boresight error within 0.4 of up to 0.7 degrees; S within 0.0082 of a 0.0206 change |  |
 | 3x3 array under a sandwich ogive 3 long, scanned to 45 degrees | Both skins as sheets inside the moment-method matrix | published | insertion loss within 0.21 of up to 0.28 dB; boresight error within 1.3 of up to 1.4 degrees; S within 0.0035 of a 0.0042 change |  |
 | 3x3 array under a sandwich ogive 5 long, scanned to 45 degrees | Both skins as sheets inside the moment-method matrix | published | insertion loss within 0.30 of up to 1.07 dB; boresight error within 1.7 of up to 6.4 degrees; S within 0.0030 of a 0.0023 change |  |
+| 2x2 array, whose beam is broad, under a sandwich ogive 5 long | Both skins as sheets inside the moment-method matrix | published | insertion loss within 0.43 of up to 1.58 dB; boresight error within 33.4 of up to 17.5 degrees; S within 0.0028 of a 0.0045 change |  |
+| Same 2x2 array under a sandwich dome of radius 1.7 | Both skins as sheets inside the moment-method matrix | published | insertion loss within 0.13 of up to 0.13 dB; boresight error within 1.3 of up to 2.3 degrees; S within 0.0116 of a 0.0381 change |  |
+| 3x3 array under a sandwich dome of radius 2.2 | Both skins as sheets inside the moment-method matrix | published | insertion loss within 0.08 of up to 0.15 dB; boresight error within 1.0 of up to 0.2 degrees; S within 0.0080 of a 0.0460 change |  |
 
 ## Installed antennas by physical optics
 
@@ -86,7 +98,10 @@ Level V2 for a plate, V1 otherwise (closed form, EdgeCEM's own moment method).
 | Dipole above a cylinder 5 long | Full moment method | published | main beam 0.52 dB RMS, 1.04 dB at worst; median 5 dB off more than 120 degrees from up |  |
 | Dipole half a wavelength above an aircraft 8 long | Full moment method | published | main beam 1.22 dB RMS, 2.91 dB at worst; median 10 dB off more than 120 degrees from up |  |
 | 4x4 array with a ground plane above the aircraft | Full moment method | published | main beam 0.43 dB RMS, 0.61 dB at worst; median 3 dB off more than 120 degrees from up |  |
-| Same array under an A-sandwich dome on the aircraft | Array and aircraft in one matrix, same wall model | published | main beam 0.31 dB RMS, 0.56 dB at worst; median 4 dB off more than 120 degrees from up |  |
+| 4x4 array above a cylinder, scanned along it to 60, 75 and 90 degrees | Full moment method | published | main beam 0.20 dB RMS, 0.44 dB at worst; median 3 dB off more than 120 degrees from up |  |
+| Same array beside a bulkhead, scanned to 31 degrees from its edge | Full moment method | published | main beam 0.14 dB RMS, 0.20 dB at worst; median 3 dB off more than 120 degrees from up |  |
+| Same, scanned into the bulkhead, which the planner refuses | Full moment method | published | main beam 0.80 dB RMS, 1.48 dB at worst; median 3 dB off more than 120 degrees from up |  |
+| 4x4 array under an A-sandwich dome on the aircraft | Array and aircraft in one matrix, same wall model | published | main beam 0.31 dB RMS, 0.56 dB at worst; median 4 dB off more than 120 degrees from up |  |
 
 ## Missed targets and weak spots
 
@@ -98,8 +113,14 @@ Level V2 for a plate, V1 otherwise (closed form, EdgeCEM's own moment method).
   NEC2, which solves for the current, agrees with EdgeCEM where the theory does not.
 - **Change in S under a radome.** Where the wall reflects little, the change is a few thousandths
   and the model's error is about as large. Read changes below 0.01 as zero.
-- **Closed shells.** The wall model treats a curved wall as locally flat. The error falls as
-  the radius grows. The planner states 0.5 dB for domes and 0.8 dB for ogives.
+- **Closed shells.** The wall model treats a curved wall as locally flat, so the error falls as
+  the radius grows. It rises with the wall's reflection, because every wave thrown back across
+  the radome picks up the error again. The planner states 0.6 dB for domes of radius 2 and up
+  and 0.8 dB for smaller domes and ogives, and refuses walls that reflect too much.
+- **How the shell error is counted.** Directions count when the exact field is within 10 dB of
+  its peak with the shell as well as without it. An earlier version left out "with the shell" and
+  used radii 2, 3 and 4 only. Between those radii a shell can cancel the field in one direction,
+  and the error in decibels there outweighs all others. The table has a row for that count too.
 
 ## What has not been checked
 

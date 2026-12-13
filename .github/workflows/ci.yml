@@ -63,3 +63,4 @@ jobs:
           uv venv clean
           uv pip install --python clean/bin/python dist/*.whl
           clean/bin/python scripts/smoke_test.py
+          clean/bin/edgecem-mcp --help

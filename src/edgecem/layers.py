@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -23,9 +24,16 @@ class Layer:
 
     def __post_init__(self) -> None:
         """Reject values that are unphysical or outside the model."""
-        if not (self.thickness > 0 and self.eps_r >= 1 and self.loss_tangent >= 0):
+        if not (
+            math.isfinite(self.thickness)
+            and self.thickness > 0
+            and math.isfinite(self.eps_r)
+            and self.eps_r >= 1
+            and math.isfinite(self.loss_tangent)
+            and self.loss_tangent >= 0
+        ):
             raise ValueError(
-                "a layer needs thickness > 0, eps_r >= 1 and loss_tangent >= 0, got "
+                "a layer needs finite thickness > 0, eps_r >= 1 and loss_tangent >= 0, got "
                 f"{self.thickness}, {self.eps_r}, {self.loss_tangent}"
             )
 
@@ -91,8 +99,10 @@ class LayerStack:
         Scattering matrices are cascaded layer by layer, which stays accurate for thick
         lossy layers where a plain product of transfer matrices overflows.
         """
+        if not (math.isfinite(frequency) and frequency > 0):
+            raise ValueError(f"frequency must be positive and finite, got {frequency!r}")
         c0 = np.asarray(cos_theta, dtype=float)
-        if np.any(c0 <= 0) or np.any(c0 > 1 + 1e-12):
+        if not np.all(np.isfinite(c0)) or np.any(c0 <= 0) or np.any(c0 > 1 + 1e-12):
             raise ValueError("cos_theta must lie in (0, 1]")
         k = wavenumber(frequency)
         sin2 = 1 - np.minimum(c0, 1.0) ** 2

@@ -146,3 +146,57 @@ def test_encloses():
     points = [(0, 0, 3), (0.9, 0.4, 3.4), (1.1, 0, 3), (0, 0, 0)]
     np.testing.assert_array_equal(encloses(body, points), [True, True, False, False])
     np.testing.assert_array_equal(encloses(body.flipped(), points), [True, True, False, False])
+
+
+def test_clearance_detects_coplanar_crossing_and_skew_edges():
+    a, b = plate(2.0, 0.2, 2.0), plate(0.2, 2.0, 2.0)
+    assert clearance(a, b) == 0.0
+    ta = Mesh(
+        np.array([[0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [-2.0, 0.0, 0.0]]), np.array([[0, 1, 2]])
+    )
+    tb = Mesh(
+        np.array([[-1.0, 0.0, 0.001], [1.0, 0.0, 0.001], [0.0, 2.0, 1.001]]), np.array([[0, 1, 2]])
+    )
+    assert clearance(ta, tb) == pytest.approx(0.001, abs=1e-12)
+
+
+def test_empty_mesh_and_invalid_tags():
+    empty = Mesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
+    assert not empty.is_closed
+    assert empty.n_components == 0
+    assert empty.closed_component_radii() == []
+    with pytest.raises(ValueError, match="tags refer to regions"):
+        Mesh(
+            np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float),
+            np.array([[0, 1, 2]]),
+            tags=np.array([2]),
+            regions=("only",),
+        )
+
+
+def test_oriented_outward_and_closed_component_radii():
+    b = box(1.0, 1.0, 1.0, 0.5)
+    inv = b.flipped()
+    fixed = inv.oriented_outward()
+    vol = np.einsum("ij,ij->i", fixed.centroids, fixed.normals) @ fixed.areas / 3
+    assert vol == pytest.approx(1.0)
+    # flip a single triangle to test mixed orientation recovery
+    mixed_tris = b.triangles.copy()
+    mixed_tris[0] = mixed_tris[0, ::-1]
+    mixed = Mesh(b.vertices, mixed_tris).oriented_outward()
+    vol_mixed = np.einsum("ij,ij->i", mixed.centroids, mixed.normals) @ mixed.areas / 3
+    assert vol_mixed == pytest.approx(1.0)
+    combined = merge(b, plate(1.0, 1.0, 0.5).translate((0, 0, 2.0)))
+    assert not combined.is_closed
+    radii = combined.closed_component_radii()
+    assert len(radii) == 1
+    assert radii[0] == pytest.approx(np.sqrt(3) / 2)
+
+
+def test_primitives_validate_dimensions_and_vivaldi_zero_opening_rate():
+    with pytest.raises(ValueError, match="positive"):
+        plate(-1.0, 1.0, 0.2)
+    with pytest.raises(ValueError, match="positive"):
+        strip_dipole(-0.5, 0.02, 8)
+    v = vivaldi(pitch=0.5, length=1.5, mouth=0.42, slot=0.03, max_edge=0.12, opening_rate=0.0)
+    assert v.n_components == 1

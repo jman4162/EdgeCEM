@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -25,7 +26,7 @@ import numpy as np
 from edgecem.array import ArrayBehaviour, ArrayResult, FiniteArray, ScanReport
 from edgecem.cad import load_mesh
 from edgecem.constants import wavelength
-from edgecem.installed import InstalledResult, install
+from edgecem.installed import InstalledResult, _ray_origins, install
 from edgecem.interop.touchstone import write_touchstone
 from edgecem.layers import Layer, LayerStack
 from edgecem.mesh import Mesh, clearance, encloses, merge
@@ -39,10 +40,15 @@ from edgecem.radome import (
     compare,
     cover,
     cover_thin,
+    reflects_too_much,
     thin_sheet_error,
+    wall_reflection,
 )
-from edgecem.results import AccuracyWarning, db10
+from edgecem.results import AccuracyWarning, db10, directions
 from edgecem.rwg import build_rwg
+
+MAX_MESH_TRIANGLES = 100_000
+_MAX_TOTAL_TRIANGLES = 150_000
 
 
 @dataclass(frozen=True)
@@ -71,25 +77,34 @@ SHEET = Method(
 )
 LOCAL_WALL = Method(
     "two-way coupled, locally flat wall",
-    0.5,
-    "exact layered sphere series: 0.01 to 0.43 dB RMS",
+    0.6,
+    "exact layered sphere series, radius 2 to 4 wavelengths: at most 0.51 dB RMS for walls whose "
+    "reflection is within the limits",
     (
         "wall locally flat and incident field locally a plane wave",
         "no waves guided in the wall",
         "changes in S smaller than about 0.01 are not resolved",
     ),
-    "boresight error within 0.2 degrees RMS of the full-wave sheet on low-contrast domes (34 "
-    "degree beam), and 0.8 degrees RMS on denser ones",
+    "boresight error under domes was wrong by up to 1 degree on a 34 degree beam and 1.3 degrees "
+    "on a 2x2 array's broad beam, which can exceed the true value; use it for trends, not for a "
+    "pointing budget",
+)
+LOCAL_WALL_SMALL = replace(
+    LOCAL_WALL,
+    error_db=0.8,
+    evidence="exact layered sphere series, radius 1.5 to 2 wavelengths: at most 0.75 dB RMS for "
+    "walls whose reflection is within the limits",
 )
 LOCAL_WALL_OGIVE = Method(
     LOCAL_WALL.name,
     0.8,
     "full-wave thin sheets on ogives of 1.8 to 3 wavelengths base radius: insertion loss within "
-    "0.6 dB for single walls and 0.3 dB for a sandwich of two sheets; worst for long shapes and "
+    "0.6 dB for single walls and 0.5 dB for a sandwich of two sheets; worst for long shapes and "
     "dense walls",
     (*LOCAL_WALL.approximations, "the tip is sharper than the model allows for"),
-    "boresight error was wrong by up to 4 degrees on a 34 degree beam in the cases checked; use "
-    "it for trends, not for a pointing budget",
+    "boresight error was wrong by up to 4 degrees on a 34 degree beam, and by 33 degrees under a "
+    "long ogive on a 2x2 array, whose broad beam can peak on either side; use it for trends, not "
+    "for a pointing budget",
 )
 PO = Method(
     "one-way physical optics",
@@ -99,6 +114,7 @@ PO = Method(
     "the ground plane must reach 0.1 wavelengths beyond the array cells",
     (
         "no edge diffraction or creeping waves, so shadowed directions are unreliable",
+        "no repeated bounces in concave corners",
         "the platform does not change the antenna's S-parameters",
     ),
 )
@@ -202,10 +218,136 @@ def _couplings(choice: Choice) -> list[str]:
 class Geometry:
     """Meshes built from a problem at its highest frequency, and distances between them."""
 
-    array: FiniteArray
+    array: FiniteArray | None
     radome: Radome | None
     platform: Mesh | None
     facts: dict[str, Any] = field(default_factory=dict)
+
+
+def _memory_limit_gb(p: Problem) -> float:
+    return 0.5 * physical_memory() / 1e9 if p.memory_limit_gb is None else p.memory_limit_gb
+
+
+def _estimate_triangles(problem: Problem, short: float) -> dict[str, int]:
+    """Cheap analytical triangle count estimates used to refuse huge problems before meshing."""
+    a, e = problem.array, problem.array.element
+    middle = wavelength(0.5 * (min(problem.frequencies_hz) + max(problem.frequencies_hz)))
+    edge = 0.13 * short
+    margin = _ground_margin(problem, short)
+    if e.type == "vivaldi":
+        length = e.length_m or 1.5 * short
+        per_elem = max(24, 4 * math.ceil(a.dx_m / edge) * math.ceil(length / edge))
+        arr_tris = a.nx * a.ny * per_elem
+        if a.ground:
+            gx, gy = a.nx * a.dx_m + 2 * margin, a.ny * a.dy_m + 2 * margin
+            arr_tris += 2 * math.ceil(gx / edge) * math.ceil(gy / edge)
+    else:
+        length = e.length_m or 0.46 * middle
+        segs = max(6, 2 * math.ceil(length / (0.12 * short)))
+        arr_tris = a.nx * a.ny * 2 * segs
+        if a.ground_spacing_m is not None:
+            gx, gy = a.nx * a.dx_m + 2 * margin, a.ny * a.dy_m + 2 * margin
+            arr_tris += 2 * math.ceil(gx / edge) * math.ceil(gy / edge)
+    out = {"array": int(arr_tris)}
+    r_edge = 0.14 * short
+    if problem.radome is not None:
+        r = problem.radome
+        if r.shape == "flat":
+            assert r.size_x_m is not None
+            assert r.size_y_m is not None
+            out["radome"] = int(2 * math.ceil(r.size_x_m / r_edge) * math.ceil(r.size_y_m / r_edge))
+        elif r.shape == "dome":
+            assert r.radius_m is not None
+            area = 2 * math.pi * r.radius_m**2 * (1 - math.cos(math.radians(r.half_angle_deg)))
+            out["radome"] = int(max(12, math.ceil(area / (0.43 * r_edge**2))))
+        else:
+            assert r.radius_m is not None
+            assert r.length_m is not None
+            area = math.pi * r.radius_m * math.hypot(r.radius_m, r.length_m)
+            out["radome"] = int(max(12, math.ceil(area / (0.43 * r_edge**2))))
+    if problem.platform is not None and problem.platform.shape != "file":
+        pl = problem.platform
+        if pl.shape == "plate":
+            assert pl.size_m is not None
+            out["platform"] = int(
+                2 * math.ceil(pl.size_m[0] / r_edge) * math.ceil(pl.size_m[1] / r_edge)
+            )
+        elif pl.shape == "box":
+            assert pl.size_m is not None
+            x, y, z = pl.size_m
+            area = 2 * (x * y + y * z + z * x)
+            out["platform"] = int(max(12, math.ceil(2 * area / r_edge**2)))
+        elif pl.shape == "sphere":
+            assert pl.radius_m is not None
+            area = 4 * math.pi * pl.radius_m**2
+            out["platform"] = int(max(20, math.ceil(area / (0.43 * r_edge**2))))
+        else:
+            assert pl.radius_m is not None
+            assert pl.length_m is not None
+            area = 2 * math.pi * pl.radius_m * (pl.length_m + pl.radius_m)
+            out["platform"] = int(max(24, math.ceil(area / (0.43 * r_edge**2))))
+    return out
+
+
+def _pre_mesh_refusal(p: Problem) -> Plan | None:
+    """Return an infeasible Plan without building huge meshes when limits cannot be met."""
+    short = wavelength(max(p.frequencies_hz))
+    long = wavelength(min(p.frequencies_hz))
+    est = _estimate_triangles(p, short)
+    limit = _memory_limit_gb(p)
+    reasons: list[str] = []
+    for part, count in est.items():
+        if count > MAX_MESH_TRIANGLES:
+            reasons.append(
+                f"{part} needs roughly {count:,} triangles at {max(p.frequencies_hz) / 1e9:g} GHz, "
+                f"above the {MAX_MESH_TRIANGLES:,}-triangle meshing limit"
+            )
+    total = sum(est.values())
+    if not reasons and total > _MAX_TOTAL_TRIANGLES:
+        reasons.append(
+            f"problem needs roughly {total:,} triangles in total, above the "
+            f"{_MAX_TOTAL_TRIANGLES:,}-triangle meshing limit"
+        )
+    # Conservative lower bound on unknowns for the array matrix (and joint matrix when PO cannot meet accuracy)
+    arr_unknowns = int(0.8 * est["array"])
+    arr_mem = estimate_memory(arr_unknowns, "mixed") / 1e9
+    if arr_mem > limit:
+        reasons.append(
+            f"array alone has at least ~{arr_unknowns:,} unknowns needing ~{arr_mem:.1f} GB even "
+            f"in mixed precision, above the limit of {limit:.1f} GB"
+        )
+    po_possible = p.platform is not None and (MOM.error_db + PO.error_db) <= p.accuracy_db
+    if p.platform is not None and "platform" in est and not po_possible:
+        joint_unknowns = int(0.8 * (est["array"] + est["platform"]))
+        joint_mem = estimate_memory(joint_unknowns, "mixed") / 1e9
+        if joint_mem > limit:
+            reasons.append(
+                f"accuracy_db={p.accuracy_db:g} rules out physical optics, and array + platform "
+                f"have at least ~{joint_unknowns:,} unknowns needing ~{joint_mem:.1f} GB even in "
+                f"mixed precision, above the limit of {limit:.1f} GB"
+            )
+    if not reasons:
+        return None
+    facts: dict[str, Any] = {
+        "longest_wavelength_m": long,
+        "shortest_wavelength_m": short,
+        "elements": p.array.nx * p.array.ny,
+        "estimated_triangles": est,
+    }
+    solvers: dict[str, Method] = {"array": MOM}
+    if p.radome is not None:
+        solvers["radome"] = _local_wall(p.radome, long)
+    if p.platform is not None:
+        solvers["platform"] = JOINT if not po_possible else PO
+    rejected = Choice(
+        solvers,
+        int(1.2 * total),
+        estimate_memory(int(1.2 * total), "mixed") / 1e9,
+        0.0,
+        "mixed",
+        tuple(reasons),
+    )
+    return Plan(p, None, (rejected,), (), Geometry(None, None, None, facts))
 
 
 def build_geometry(problem: Problem) -> Geometry:
@@ -228,28 +370,61 @@ def build_geometry(problem: Problem) -> Geometry:
         "spacing_wavelengths_at_top": [round(d / short, 3) for d in array.lattice or ()],
         "ground_margin_wavelengths": round(_ground_margin(problem, short) / long, 3),
     }
-    if radome is not None:
+    if radome is not None and problem.radome is not None:
         optical = sum(np.sqrt(x.eps_r) * x.thickness for x in radome.stack.layers)
         # from the face of the wall, not the middle surface that carries the mesh
         half = radome.stack.thickness / 2
         facts["radome_gap_wavelengths"] = _gap(array.mesh, radome.mesh, long, half)
         facts["radome_optical_thickness_wavelengths"] = round(float(optical / short), 4)
+        widest = min(max(abs(t) for t in problem.scan.theta_deg), 85.0)
+        check_up_to = max(np.pi / 3, float(np.radians(widest)))
         facts["radome_thin_sheet_error"] = round(
-            max(thin_sheet_error(radome.stack, f) for f in problem.frequencies_hz), 3
+            max(
+                thin_sheet_error(radome.stack, f, up_to=check_up_to) for f in problem.frequencies_hz
+            ),
+            3,
         )
+        facts["radome_head_on_reflection"] = round(
+            max(wall_reflection(radome.stack, f)[0] for f in problem.frequencies_hz), 3
+        )
+        facts["radome_reflects_too_much"] = [
+            f"at {f / 1e9:g} GHz {why}"
+            for f in problem.frequencies_hz
+            if (why := reflects_too_much(radome.stack, f)) is not None
+        ]
+        facts["radome_thin_sheet_check_deg"] = round(float(np.degrees(check_up_to)), 1)
+        if problem.radome.shape == "flat":
+            assert problem.radome.size_x_m is not None
+            assert problem.radome.size_y_m is not None
+            foot_x = float(np.ptp(array.positions[:, 0])) + problem.array.dx_m
+            foot_y = float(np.ptp(array.positions[:, 1])) + problem.array.dy_m
+            facts["radome_covers_array"] = bool(
+                problem.radome.size_x_m >= foot_x - 1e-9
+                and problem.radome.size_y_m >= foot_y - 1e-9
+            )
     if platform is not None:
         size = np.sort(np.ptp(platform.vertices, axis=0))[::-1] / long
         facts["platform_gap_wavelengths"] = _gap(array.mesh, platform, long)
         facts["platform_size_wavelengths"] = [round(float(x), 2) for x in size]
-        centre = [*array.positions[:, :2].mean(axis=0), array.mesh.vertices[:, 2].max()]
+        centre = _ray_origins(array).mean(axis=0)
         away = platform.vertices - centre
         polar = np.arctan2(np.hypot(away[:, 0], away[:, 1]), away[:, 2])
         facts["platform_angle_from_beam_deg"] = round(float(np.degrees(polar.min())), 1)
+        unit_away = away / np.maximum(np.linalg.norm(away, axis=1, keepdims=True), 1e-12)
+        scan_dirs = np.array(
+            [
+                directions(float(np.radians(t)), float(np.radians(ph)))
+                for t in problem.scan.theta_deg
+                for ph in problem.scan.phi_deg
+            ]
+        )
+        cos_sep = np.clip(unit_away @ scan_dirs.T, -1.0, 1.0)
+        facts["platform_beam_clearance_deg"] = round(float(np.degrees(np.arccos(cos_sep.max()))), 1)
         facts["array_bounds_m"] = _bounds(array.mesh)
         facts["platform_bounds_m"] = _bounds(platform)
         inner = [*array.mesh.port_positions, array.mesh.vertices[-1]]
         if radome is not None:
-            inner.append(radome.mesh.vertices[0])
+            inner.extend([radome.mesh.vertices[0], radome.mesh.vertices[-1]])
         facts["inside_platform"] = platform.is_closed and bool(encloses(platform, inner).any())
         if radome is not None:
             facts["radome_to_platform_wavelengths"] = _gap(
@@ -293,6 +468,11 @@ def _build_array(problem: Problem, short: float) -> FiniteArray:
         array = FiniteArray.rectangular(element, a.nx, a.ny, a.dx_m, a.dy_m)
         return array.on_ground(margin, edge) if a.ground else array
     length, width = e.length_m or 0.46 * middle, e.width_m or 0.02 * middle
+    if (a.nx > 1 and length >= a.dx_m) or (a.ny > 1 and width >= a.dy_m):
+        raise ValueError(
+            f"dipoles {length:.4g} m long and {width:.4g} m wide overlap at spacings of "
+            f"{a.dx_m:g} by {a.dy_m:g} m; shorten array.element.length_m or widen the spacing"
+        )
     element = strip_dipole(length, width, max(6, 2 * int(np.ceil(length / (0.12 * short)))))
     extras = []
     if a.ground_spacing_m is not None:
@@ -340,10 +520,13 @@ def _build_platform(p: PlatformSpec, edge: float) -> Mesh:
 def plan(problem: Problem | dict[str, Any]) -> Plan:
     """Choose a solver for every domain of ``problem``."""
     p = problem if isinstance(problem, Problem) else Problem.from_dict(problem)
+    refused = _pre_mesh_refusal(p)
+    if refused is not None:
+        return refused
     geometry = build_geometry(p)
     walls: list[Method | None] = [None]
     if p.radome is not None:
-        walls = [LOCAL_WALL_OGIVE if p.radome.shape == "ogive" else LOCAL_WALL, SHEET]
+        walls = [_local_wall(p.radome, geometry.facts["longest_wavelength_m"]), SHEET]
     optics = PO if geometry.facts["ground_margin_wavelengths"] >= 0.1 else PO_OPEN
     bodies: list[Method | None] = [None] if geometry.platform is None else [optics, JOINT]
     choices = [_assess(p, geometry, w, b) for w, b in itertools.product(walls, bodies)]
@@ -363,6 +546,7 @@ def plan(problem: Problem | dict[str, Any]) -> Plan:
 
 
 def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -> Choice:
+    assert g.array is not None
     solvers = {"array": MOM}
     solvers |= {} if wall is None else {"radome": wall}
     solvers |= {} if body is None else {"platform": body}
@@ -374,14 +558,15 @@ def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -
     if wall is SHEET and g.radome is not None:
         matrix.append(g.radome.mesh)
         if f["radome_thin_sheet_error"] > THIN_LIMIT:
+            deg = f.get("radome_thin_sheet_check_deg", 60.0)
             against.append(
                 f"a thin sheet misses this wall's transmission by {f['radome_thin_sheet_error']} "
-                f"and the limit is {THIN_LIMIT}"
+                f"up to {deg:g} degrees and the limit is {THIN_LIMIT}"
             )
         if f["radome_gap_wavelengths"] == 0:
             against.append("the radome touches the array")
     if wall is not None and wall is not SHEET and p.radome is not None:
-        _check_local_wall(p.radome, f, against)
+        _check_local_wall(p, p.radome, f, against)
     if body in (PO, PO_OPEN):
         _check_po(f, against)
     if body is not None:
@@ -389,7 +574,7 @@ def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -
 
     unknowns = sum(build_rwg(m).n for m in matrix)
     precision = "double"
-    limit = p.memory_limit_gb or 0.5 * physical_memory() / 1e9
+    limit = _memory_limit_gb(p)
     memory = estimate_memory(unknowns, "double") / 1e9
     if memory > limit:
         precision, memory = "mixed", estimate_memory(unknowns, "mixed") / 1e9
@@ -398,7 +583,7 @@ def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -
             f"{unknowns} unknowns need {memory:.1f} GB even in mixed precision and the limit "
             f"is {limit:.1f} GB"
         )
-    minutes = _minutes(p, g, matrix, unknowns, wall, body)
+    minutes = _minutes(p, g, matrix, unknowns, wall, body, precision)
     if minutes > p.time_limit_min:
         against.append(f"about {minutes:.0f} min against a limit of {p.time_limit_min:g}")
     out = Choice(solvers, unknowns, memory, minutes, precision, ())
@@ -407,7 +592,14 @@ def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -
     return Choice(solvers, unknowns, memory, minutes, precision, tuple(against))
 
 
-def _check_local_wall(r: RadomeSpec, f: dict[str, Any], against: list[str]) -> None:
+def _local_wall(r: RadomeSpec, lam: float) -> Method:
+    """The locally flat wall model, with the error measured for this shape and size."""
+    if r.shape == "ogive":
+        return LOCAL_WALL_OGIVE
+    return LOCAL_WALL_SMALL if r.shape == "dome" and (r.radius_m or 0) < 2 * lam else LOCAL_WALL
+
+
+def _check_local_wall(p: Problem, r: RadomeSpec, f: dict[str, Any], against: list[str]) -> None:
     if f["radome_gap_wavelengths"] < 0.5:
         against.append(
             f"the radome is {f['radome_gap_wavelengths']} wavelengths from the array; the "
@@ -415,10 +607,24 @@ def _check_local_wall(r: RadomeSpec, f: dict[str, Any], against: list[str]) -> N
             "offset_z_m or a smaller ground_margin_m would open the gap"
         )
     radius = (r.radius_m or np.inf) / f["longest_wavelength_m"]
-    if radius < 1.5:
+    least = 1.8 if r.shape == "ogive" else 1.5
+    if radius < least:
         against.append(
-            f"the radome's radius is {radius:.2f} wavelengths; the model was checked down to 1.5"
+            f"the radome's radius is {radius:.2f} wavelengths; the model was checked down to "
+            f"{least:g}"
         )
+    against.extend(f["radome_reflects_too_much"])
+    if r.shape == "flat" and not f.get("radome_covers_array", True):
+        against.append(
+            "the flat radome is smaller than the array footprint; edge diffraction is not modelled"
+        )
+    if r.shape == "dome":
+        widest = max(abs(t) for t in p.scan.theta_deg)
+        if r.half_angle_deg < widest:
+            against.append(
+                f"the dome extends only {r.half_angle_deg:g} degrees from the axis, less than "
+                f"the {widest:g}-degree scan angle, so the beam crosses its open rim"
+            )
 
 
 def _check_mounting(f: dict[str, Any], against: list[str]) -> None:
@@ -451,6 +657,12 @@ def _check_po(f: dict[str, Any], against: list[str]) -> None:
             "array's forward axis; physical optics was checked only for platforms beside or "
             "behind the array"
         )
+    if f.get("platform_beam_clearance_deg", 90.0) < 30:
+        against.append(
+            f"the platform comes within {f['platform_beam_clearance_deg']} degrees of a "
+            "commanded scan beam; physical optics is unreliable when the platform blocks or "
+            "fills the beam"
+        )
     size = f["platform_size_wavelengths"]
     if size[0] < 3 or size[1] < 1.5:
         against.append(
@@ -466,11 +678,21 @@ def _minutes(
     unknowns: int,
     wall: Method | None,
     body: Method | None,
+    precision: str = "double",
 ) -> float:
     """Rough run time, from timings on a 14-core laptop; expect a factor of two or three."""
+    assert g.array is not None
     triangles = sum(m.n_triangles for m in matrix)
     ports = g.array.n_elements
-    seconds = 3.5e-8 * triangles**2 + 5e-12 * unknowns**3
+    assembly = 3.5e-8 * triangles**2
+    # mixed precision reassembles the matrix on each refinement step (~3 per solve, plus radome passes)
+    reassemblies = 1.0
+    if precision == "mixed":
+        reassemblies = 3.0 + (12.0 if wall is not None and wall is not SHEET else 0.0)
+    seconds = assembly * reassemblies + 5e-12 * unknowns**3
+    if body is JOINT:
+        arr_tris = g.array.mesh.n_triangles
+        seconds += 3.5e-8 * arr_tris**2 * reassemblies
     fields = 0.0
     radiators = triangles
     if wall is not None and wall is not SHEET and g.radome is not None:
@@ -489,6 +711,7 @@ def _minutes(
 
 
 def _notes(p: Problem, g: Geometry) -> tuple[str, ...]:
+    assert g.array is not None
     notes = []
     top = max(p.frequencies_hz)
     widest = max(abs(t) for t in p.scan.theta_deg)
@@ -590,11 +813,28 @@ class _Solved:
     without_platform: ArrayBehaviour | None
 
 
+def _release_lu(result: ArrayBehaviour | None) -> None:
+    """Free dense LU factorizations inside a finished result while keeping patterns and S."""
+    if result is None:
+        return
+    if isinstance(result, InstalledResult):
+        _release_lu(result.antenna)
+    elif isinstance(result, RadomeResult):
+        result.bare.system.release_factorization()
+    elif isinstance(result, ArrayResult):
+        result.system.release_factorization()
+
+
 def _solve(work: Plan, frequency: float) -> _Solved:
     assert work.choice is not None
     p, g = work.problem, work.geometry
+    assert g.array is not None
     wall, body = work.choice.solvers.get("radome"), work.choice.solvers.get("platform")
-    z0, options = p.array.z0_ohm, {"precision": work.choice.precision}
+    z0 = p.array.z0_ohm
+    options: dict[str, Any] = {
+        "precision": work.choice.precision,
+        "memory_limit": _memory_limit_gb(p) * 1e9,
+    }
 
     def covered(array: FiniteArray, bare: ArrayResult) -> ArrayBehaviour:
         if wall is None:
@@ -607,14 +847,26 @@ def _solve(work: Plan, frequency: float) -> _Solved:
     alone = g.array.solve(frequency, z0, **options)
     plain = covered(g.array, alone)
     if body is None:
+        _release_lu(plain)
+        _release_lu(alone)
         return _Solved(plain, None if wall is None else alone, None)
     assert g.platform is not None
     if body is JOINT:
+        _release_lu(plain)
+        _release_lu(alone)
         both = replace(g.array, mesh=merge(g.array.mesh, g.platform))
         bare = both.solve(frequency, z0, **options)
-        return _Solved(covered(both, bare), None if wall is None else bare, plain)
+        full_joint = covered(both, bare)
+        _release_lu(full_joint)
+        _release_lu(bare)
+        return _Solved(full_joint, None if wall is None else bare, plain)
     full = install(plain, g.platform)
-    return _Solved(full, None if wall is None else install(alone, g.platform), plain)
+    without_radome = None if wall is None else install(alone, g.platform)
+    _release_lu(full)
+    _release_lu(without_radome)
+    _release_lu(plain)
+    _release_lu(alone)
+    return _Solved(full, without_radome, plain)
 
 
 def _describe(work: Plan, solved: _Solved, caught: list[str]) -> dict[str, Any]:
@@ -626,27 +878,40 @@ def _describe(work: Plan, solved: _Solved, caught: list[str]) -> dict[str, Any]:
     slack = 0.02
     slack += 0.03 if isinstance(_inner(full), RadomeResult) else 0.0
     slack += 0.08 if isinstance(full, InstalledResult) else 0.0
-    if balance.max() > 1 + slack or (lossless and balance.min() < 1 - slack):
+    if not np.all(np.isfinite(balance)):
+        failed.append("power balance is non-finite (NaN or infinite accepted/radiated power)")
+    elif balance.min() < 0:
+        failed.append(
+            f"negative power balance ({balance.min():.3f}): S-parameters are non-passive (|S| > 1)"
+        )
+    elif balance.max() > 1 + slack or (lossless and balance.min() < 1 - slack):
         failed.append(
             f"radiated power is {balance.min():.3f} to {balance.max():.3f} of the accepted "
             f"power, outside 1 +/- {slack:.2f}"
         )
     details = full.diagnostics.details
-    if details.get("radome_last_change", 0) > 1e-2:
+    last_change = float(details.get("radome_last_change", 0.0))
+    if not math.isfinite(last_change) or last_change > 1e-2:
         failed.append("the array-radome iteration did not converge")
     # exact reciprocity is not built in; valid cases stayed below 0.01
-    if details.get("radome_s_asymmetry", 0) > 0.03:
-        failed.append(
-            f"the radome's effect on S departs from reciprocity by up to "
-            f"{details['radome_s_asymmetry']:.3f}"
-        )
-    if details.get("radome_grazing_fraction", 0) > 0.3:
+    asym = float(details.get("radome_s_asymmetry", 0.0))
+    if not math.isfinite(asym) or asym > 0.03:
+        failed.append(f"the radome's effect on S departs from reciprocity by up to {asym:.3f}")
+    grazing = float(details.get("radome_grazing_fraction", 0.0))
+    if not math.isfinite(grazing) or grazing > 0.3:
         failed.append("over 30% of the power meets the radome beyond 70 degrees incidence")
-    if details.get("platform_reaction", 0) > 0.1:
+    reaction = float(details.get("platform_reaction", 0.0))
+    if not math.isfinite(reaction) or reaction > 0.1:
         failed.append(
-            f"the platform would change S by up to {details['platform_reaction']:.2f}, which "
+            f"the platform would change S by up to {reaction:.2f}, which "
             "one-way physical optics leaves out; lower accuracy_db to force the full method"
         )
+    if isinstance(full, InstalledResult):
+        lit = float(details.get("platform_lit_fraction", 1.0))
+        if not math.isfinite(lit) or lit <= 0.0:
+            failed.append(
+                "no part of the platform was lit by physical optics; check placement and normals"
+            )
     scans = [full.scan(p.scan.theta_deg, ph) for ph in p.scan.phi_deg]
     caught = list(caught)
     for scan in scans:
@@ -656,22 +921,33 @@ def _describe(work: Plan, solved: _Solved, caught: list[str]) -> dict[str, Any]:
                 f"more than half of the power is reflected at theta {angles} in the phi "
                 f"{scan.phi:g} plane"
             )
+    radome_effect = None
+    if solved.without_radome is not None:
+        assert work.choice is not None
+        radome_method = work.choice.solvers["radome"]
+        reliable = radome_method is SHEET  # solved in full, unlike the locally flat wall
+        radome_effect = []
+        for ph in p.scan.phi_deg:
+            item = compare(solved.without_radome, full, p.scan.theta_deg, ph).to_dict()
+            item["boresight_error_reliable"] = reliable
+            if radome_method.pointing:
+                item["pointing_note"] = radome_method.pointing
+            radome_effect.append(item)
+        if radome_method.pointing:
+            caught.append(f"pointing: {radome_method.pointing}")
     row: dict[str, Any] = {
         "frequency_hz": full.frequency,
         "failed_checks": failed,
         "warnings": caught,
-        "power_balance": [float(balance.min()), float(balance.max())],
+        "power_balance": [
+            float(balance.min()) if np.isfinite(balance.min()) else None,
+            float(balance.max()) if np.isfinite(balance.max()) else None,
+        ],
         "scans": [scan.to_dict() for scan in scans],
         "diagnostics": full.diagnostics.to_dict(),
     }
-    if solved.without_radome is not None:
-        row["radome_effect"] = [
-            compare(solved.without_radome, full, p.scan.theta_deg, ph).to_dict()
-            for ph in p.scan.phi_deg
-        ]
-        assert work.choice is not None
-        if work.choice.solvers["radome"].pointing:
-            caught.append(f"pointing: {work.choice.solvers['radome'].pointing}")
+    if radome_effect is not None:
+        row["radome_effect"] = radome_effect
     if solved.without_platform is not None:
         before = [solved.without_platform.scan(p.scan.theta_deg, ph) for ph in p.scan.phi_deg]
         row["platform_effect"] = [_difference(a, b) for a, b in zip(before, scans, strict=True)]
@@ -707,15 +983,21 @@ def write_results(folder: Path, outcome: Outcome) -> list[str]:
     files.append(
         write_touchstone(folder / "array", f, s, p.array.z0_ohm, "EdgeCEM array S-parameters")
     )
+    short_names = [f"farfield_{r.frequency / 1e9:.6g}GHz.csv" for r in results]
+    fmt = "{:.12g}" if len(set(short_names)) < len(short_names) else "{:.6g}"
     for result in results:
-        path = folder / f"farfield_{result.frequency / 1e9:.6g}GHz.csv"
+        path = folder / f"farfield_{fmt.format(result.frequency / 1e9)}GHz.csv"
         _write_cut(path, p, result)
         files.append(path)
-    files.append(folder / "problem.json")
-    files[-1].write_text(json.dumps(p.to_dict(), indent=2) + "\n")
-    files.append(folder / "summary.json")
-    files[-1].write_text(json.dumps(summary, indent=2) + "\n")
-    return [str(x) for x in files]
+    problem_path = folder / "problem.json"
+    problem_path.write_text(json.dumps(p.to_dict(), indent=2) + "\n")
+    files.append(problem_path)
+    summary_path = folder / "summary.json"
+    files.append(summary_path)
+    paths = [str(x) for x in files]
+    summary["files"] = paths
+    summary_path.write_text(json.dumps(summary, indent=2) + "\n")
+    return paths
 
 
 def _write_cut(path: Path, p: Problem, result: ArrayBehaviour) -> None:

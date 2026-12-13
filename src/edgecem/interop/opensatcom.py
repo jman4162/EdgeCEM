@@ -23,7 +23,10 @@ def write_npz(path: str | Path, patterns: EmbeddedPatterns, polarization: str = 
     f_theta, f_phi = patterns.local_phase()
     c, s = np.cos(patterns.phi), np.sin(patterns.phi)
     co = f_theta * c - f_phi * s if polarization == "x" else f_theta * s + f_phi * c
-    match = np.sqrt(1 - np.abs(np.diagonal(patterns.s)) ** 2)
+    diag = np.abs(np.diagonal(patterns.s))
+    if np.any(diag >= 1.0) or not np.all(np.isfinite(diag)):
+        raise ValueError("cannot export non-passive or fully reflected ports (|S_nn| >= 1)")
+    match = np.sqrt(1 - diag**2)
     out = Path(path)
     out = out if out.suffix == ".npz" else out.with_name(out.name + ".npz")
     np.savez(

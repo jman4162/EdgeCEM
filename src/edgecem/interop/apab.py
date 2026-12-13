@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -70,32 +71,38 @@ class EdgeCEMAdapter:
             "failed_checks": outcome.summary["failed_checks"],
         }
 
+    def close(self) -> None:
+        """Drop stored run results and project state."""
+        self._runs.clear()
+        self._problem = None
+
+
+_registered: weakref.WeakSet[Any] = weakref.WeakSet()
+
 
 def add_tools() -> None:
     """Add EdgeCEM's tools to ``apab``'s server, under ``apab``'s own file rules.
 
-    Every agent and server started later in this process offers them. Calling it again changes
-    nothing.
+    Every agent and server started later in this process offers them. Calling it again on the
+    same server changes nothing.
     """
     from apab.core.workspace import resolve_input_path, resolve_output_path
     from apab.mcp.server import get_mcp
 
     from edgecem.mcp import register_tools
 
-    global _added
-    if not _added:
-        register_tools(get_mcp(), resolve_input_path, resolve_output_path)
-        _added = True
-
-
-_added = False
+    server = get_mcp()
+    if server not in _registered:
+        register_tools(server, resolve_input_path, resolve_output_path)
+        _registered.add(server)
 
 
 def main() -> None:
     """Run the ``apab`` command line with EdgeCEM's tools available to its agent."""
     try:
         from apab.cli import main as apab_main
+
+        add_tools()
     except ImportError as error:
         raise SystemExit("edgecem-apab needs: pip install apab 'edgecem[mcp]'") from error
-    add_tools()
     apab_main()

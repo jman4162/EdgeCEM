@@ -8,25 +8,43 @@ inside the workspace.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import numpy as np
-
-try:
-    import anyio
-    from mcp.server.fastmcp import FastMCP
-    from pydantic import Field
-except ImportError as error:
-    raise ImportError("the agent server needs: pip install 'edgecem[mcp]'") from error
 
 from edgecem import planner
 from edgecem.layers import Layer, LayerStack
 from edgecem.problem import LayerSpec, Problem
+
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
+
+try:
+    from pydantic import Field
+except ImportError:
+    Field = None  # type: ignore[assignment]
+
+_MAX_WALL_LAYERS = 100
+_MAX_WALL_POINTS = 1000
+_WALL_LOSS_FLOOR = 1e-15  # 300 dB cap so opaque walls stay finite in JSON
+
+
+def _mcp_deps() -> tuple[Any, Any]:
+    try:
+        import anyio
+        from mcp.server.fastmcp import FastMCP
+    except ImportError as error:
+        raise ImportError("the agent server needs: pip install 'edgecem[mcp]'") from error
+    if Field is None:
+        raise ImportError("the agent server needs: pip install 'edgecem[mcp]'")
+    return anyio, FastMCP
+
 
 EXAMPLE: dict[str, Any] = {
     "frequencies_hz": [10e9],
@@ -60,12 +78,14 @@ EXAMPLE: dict[str, Any] = {
 }
 
 _solver = threading.Lock()  # one solve at a time: each may use half the machine's memory
+_planner_lock = threading.Lock()  # serialize meshing / CAD imports in edgecem_plan
 
 
 def create_server(workspace: str | Path) -> FastMCP:
     """Build the server; every file path is resolved inside ``workspace``."""
+    _, fast_mcp = _mcp_deps()
     root = Path(workspace).expanduser().resolve()
-    server = FastMCP(
+    server: FastMCP = fast_mcp(
         "edgecem",
         instructions=(
             "Finite and installed phased arrays by method of moments, physical optics and a "
@@ -101,6 +121,7 @@ def register_tools(
     ``read_path`` and ``write_path`` turn a name given by the agent into a path and must raise
     ``ValueError`` for anything outside the folder the agent may use.
     """
+    _mcp_deps()
 
     def localize(problem: Problem) -> Problem:
         data = problem.to_dict()
@@ -115,6 +136,7 @@ def register_tools(
         methods = (
             planner.MOM,
             planner.LOCAL_WALL,
+            planner.LOCAL_WALL_SMALL,
             planner.LOCAL_WALL_OGIVE,
             planner.SHEET,
             planner.PO,
@@ -137,6 +159,7 @@ def register_tools(
             "not_supported": [
                 "antennas printed on dielectric substrates",
                 "frequency-selective radomes",
+                "radome walls that reflect strongly, unless they suit the thin-sheet model",
                 "edge diffraction and creeping waves in physical optics",
                 "a platform reflecting back into the array, unless it is solved in full",
             ],
@@ -152,7 +175,12 @@ def register_tools(
         alternative with the reason it was not chosen. ``feasible`` is false when no supported
         split meets accuracy_db within the limits.
         """
-        return await _guard(lambda: planner.plan(localize(problem)).to_dict())
+
+        def work() -> dict[str, Any]:
+            with _planner_lock:
+                return planner.plan(localize(problem)).to_dict()
+
+        return await _guard(work)
 
     @server.tool()
     async def edgecem_run(
@@ -189,7 +217,15 @@ def register_tools(
         """Exact transmission loss and phase of a flat layered wall, to size a radome quickly."""
 
         def work() -> dict[str, Any]:
-            if not all(0 <= a <= 89 for a in incidence_deg):
+            if not layers or len(layers) > _MAX_WALL_LAYERS:
+                raise ValueError(f"layers must hold 1 to {_MAX_WALL_LAYERS} entries")
+            if not frequencies_hz or len(frequencies_hz) > _MAX_WALL_POINTS:
+                raise ValueError(f"frequencies_hz must hold 1 to {_MAX_WALL_POINTS} entries")
+            if not all(math.isfinite(f) and f > 0 for f in frequencies_hz):
+                raise ValueError("frequencies_hz must be positive and finite")
+            if not incidence_deg or len(incidence_deg) > _MAX_WALL_POINTS:
+                raise ValueError(f"incidence_deg must hold 1 to {_MAX_WALL_POINTS} entries")
+            if not all(math.isfinite(a) and 0 <= a <= 89 for a in incidence_deg):
                 raise ValueError("incidence_deg must lie between 0 and 89")
             stack = LayerStack([Layer(x.thickness_m, x.eps_r, x.loss_tangent) for x in layers])
             cosines = np.cos(np.radians(incidence_deg))
@@ -200,8 +236,12 @@ def register_tools(
                     {
                         "frequency_hz": f,
                         "incidence_deg": float(a),
-                        "loss_te_db": float(-20 * np.log10(abs(w.t_te[i]))),
-                        "loss_tm_db": float(-20 * np.log10(abs(w.t_tm[i]))),
+                        "loss_te_db": float(
+                            -20 * np.log10(max(float(abs(w.t_te[i])), _WALL_LOSS_FLOOR))
+                        ),
+                        "loss_tm_db": float(
+                            -20 * np.log10(max(float(abs(w.t_tm[i])), _WALL_LOSS_FLOOR))
+                        ),
                         "reflection_te": float(abs(w.r_te[i])),
                         "reflection_tm": float(abs(w.r_tm[i])),
                         "insertion_phase_te_deg": float(np.degrees(np.angle(w.t_te[i]))),
@@ -216,11 +256,20 @@ def register_tools(
 
 async def _guard(work: Any) -> dict[str, Any]:
     """Run in a worker thread and turn errors into a message the agent can act on."""
+    anyio, _ = _mcp_deps()
     try:
         result: dict[str, Any] = await anyio.to_thread.run_sync(work)
     except FileNotFoundError as error:
         return {"status": "failed", "error": f"file not found: {error}"}
-    except (ValueError, TypeError, MemoryError, RuntimeError, OSError, ImportError) as error:
+    except (
+        ValueError,
+        TypeError,
+        MemoryError,
+        RuntimeError,
+        OSError,
+        ImportError,
+        ZeroDivisionError,
+    ) as error:
         return {"status": "failed", "error": str(error)}
     return result
 
@@ -235,8 +284,12 @@ def main() -> None:
         "else ./edgecem_workspace)",
     )
     folder = Path(parser.parse_args().workspace)
+    try:
+        server = create_server(folder)
+    except ImportError as error:
+        raise SystemExit(str(error)) from error
     folder.mkdir(parents=True, exist_ok=True)
-    create_server(folder).run()
+    server.run()
 
 
 if __name__ == "__main__":

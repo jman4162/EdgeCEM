@@ -69,6 +69,8 @@ class Mesh:
             tags = np.zeros(len(t), dtype=np.int64)
         if tags.shape != (len(t),):
             raise ValueError("tags must have one entry per triangle")
+        if len(t) and (tags.min() < 0 or tags.max() >= len(self.regions)):
+            raise ValueError("tags refer to regions that do not exist")
         object.__setattr__(self, "vertices", v)
         object.__setattr__(self, "triangles", t)
         object.__setattr__(self, "tags", tags)
@@ -142,18 +144,68 @@ class Mesh:
 
     @property
     def is_closed(self) -> bool:
-        """True when no edge is free, so the surface encloses a volume."""
-        return bool(np.all(self._edge_counts >= 2))
+        """True when the mesh is non-empty and no edge is free, so it encloses a volume."""
+        return self.n_triangles > 0 and bool(np.all(self._edge_counts >= 2))
 
     @cached_property
-    def n_components(self) -> int:
-        """Number of electrically separate pieces (pieces sharing an edge count as one)."""
+    def _components(self) -> tuple[int, IntArray]:
+        """Number of edge-connected components and per-triangle component labels."""
         t = self.triangles
+        if len(t) == 0:
+            return 0, np.zeros(0, dtype=np.int64)
         e = np.sort(np.concatenate([t[:, [1, 2]], t[:, [2, 0]], t[:, [0, 1]]]), axis=1)
         _, inv = np.unique(e, axis=0, return_inverse=True)
         tri = np.tile(np.arange(len(t)), 3)
         inc = coo_matrix((np.ones(len(tri)), (tri, inv.ravel()))).tocsr()
-        return int(connected_components(inc @ inc.T, directed=False)[0])
+        n, labels = connected_components(inc @ inc.T, directed=False)
+        return int(n), labels.astype(np.int64)
+
+    @cached_property
+    def n_components(self) -> int:
+        """Number of electrically separate pieces (pieces sharing an edge count as one)."""
+        return self._components[0]
+
+    def closed_component_radii(self) -> list[float]:
+        """Bounding radius of each closed edge-connected component in the mesh."""
+        n, labels = self._components
+        radii: list[float] = []
+        for comp in range(n):
+            mask = labels == comp
+            tc = self.triangles[mask]
+            edges = np.sort(np.concatenate([tc[:, [1, 2]], tc[:, [2, 0]], tc[:, [0, 1]]]), axis=1)
+            counts = np.unique(edges, axis=0, return_counts=True)[1]
+            if np.all(counts >= 2):
+                pts = self.vertices[np.unique(tc)]
+                centre = 0.5 * (pts.min(axis=0) + pts.max(axis=0))
+                radii.append(float(np.linalg.norm(pts - centre, axis=1).max()))
+        return radii
+
+    def oriented_outward(self) -> Mesh:
+        """Return a copy where every closed manifold component has outward normals."""
+        n, labels = self._components
+        tris = self.triangles.copy()
+        changed = False
+        for comp in range(n):
+            mask = labels == comp
+            idx = np.flatnonzero(mask)
+            tc = tris[idx]
+            undir = np.sort(np.concatenate([tc[:, [1, 2]], tc[:, [2, 0]], tc[:, [0, 1]]]), axis=1)
+            counts = np.unique(undir, axis=0, return_counts=True)[1]
+            if not np.all(counts >= 2):
+                continue
+            if np.all(counts == 2):
+                tc = _consistent_orientation(tc)
+                if not np.array_equal(tc, tris[idx]):
+                    tris[idx] = tc
+                    changed = True
+            corners = self.vertices[tris[idx]]
+            cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+            cent = corners.mean(axis=1)
+            signed_volume = float(np.einsum("ij,ij->i", cent, cross).sum()) / 6.0
+            if signed_volume < 0:
+                tris[idx] = tris[idx, ::-1]
+                changed = True
+        return replace(self, triangles=tris) if changed else self
 
     @property
     def port_positions(self) -> FloatArray:
@@ -326,7 +378,67 @@ def clearance(a: Mesh, b: Mesh) -> float:
             best = min(best, float(_point_triangle(points_of[:, i], triangle).min()))
             if np.any(_segment_hits(points_of[:, i], points_of[:, (i + 1) % 3], triangle)):
                 return 0.0
-    return best
+    for i in range(3):
+        p0, p1 = ta[:, i], ta[:, (i + 1) % 3]
+        for j in range(3):
+            q0, q1 = tb[:, j], tb[:, (j + 1) % 3]
+            best = min(best, float(_segment_segment_interior(p0, p1, q0, q1).min()))
+    return 0.0 if best <= 1e-12 * max(reach, 1.0) else best
+
+
+def _consistent_orientation(tris: IntArray) -> IntArray:
+    """Orient a connected 2-manifold triangle set so shared edges run oppositely."""
+    adj: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for idx, (a, b, c) in enumerate(tris.tolist()):
+        for u, v in ((a, b), (b, c), (c, a)):
+            key = (u, v) if u < v else (v, u)
+            adj.setdefault(key, []).append((idx, 1 if u < v else -1))
+    # fast path: every shared edge already has opposite directions (+1 and -1)
+    if all(len(v) == 2 and v[0][1] + v[1][1] == 0 for v in adj.values()):
+        return tris
+    nbrs: list[list[tuple[int, bool]]] = [[] for _ in range(len(tris))]
+    for pair in adj.values():
+        if len(pair) == 2:
+            (i, di), (j, dj) = pair
+            same_dir = di == dj
+            nbrs[i].append((j, same_dir))
+            nbrs[j].append((i, same_dir))
+    flipped = np.full(len(tris), -1, dtype=np.int8)
+    flipped[0] = 0
+    queue = [0]
+    while queue:
+        cur = queue.pop()
+        for nxt, must_flip in nbrs[cur]:
+            want = int(flipped[cur]) ^ int(must_flip)
+            if flipped[nxt] == -1:
+                flipped[nxt] = want
+                queue.append(nxt)
+    out = tris.copy()
+    out[flipped == 1] = out[flipped == 1, ::-1]
+    return out
+
+
+def _segment_segment_interior(
+    p0: FloatArray, p1: FloatArray, q0: FloatArray, q1: FloatArray
+) -> FloatArray:
+    """Exact distance for non-parallel segment pairs whose closest points lie strictly inside."""
+    u = p1 - p0
+    v = q1 - q0
+    w = p0 - q0
+    a = np.einsum("ij,ij->i", u, u)
+    b = np.einsum("ij,ij->i", u, v)
+    c = np.einsum("ij,ij->i", v, v)
+    d = np.einsum("ij,ij->i", u, w)
+    e = np.einsum("ij,ij->i", v, w)
+    denom = a * c - b * b
+    ok = denom > 1e-18 * a * c
+    safe = np.where(ok, denom, 1.0)
+    s = np.where(ok, (b * e - c * d) / safe, -1.0)
+    t = np.where(ok, (a * e - b * d) / safe, -1.0)
+    interior = ok & (s > 0.0) & (s < 1.0) & (t > 0.0) & (t < 1.0)
+    diff = w + s[:, None] * u - t[:, None] * v
+    dist: FloatArray = np.where(interior, np.linalg.norm(diff, axis=1), np.inf)
+    return dist
 
 
 def _point_triangle(p: FloatArray, t: FloatArray) -> FloatArray:

@@ -44,7 +44,7 @@ dependencies = [
 [project.optional-dependencies]
 cad = ["gmsh>=4.11"]
 mcp = ["mcp>=1.26,<2"]
-pam = ["phased-array-modeling>=1.5"]
+pam = ["phased-array-modeling>=1.9"]
 plot = ["matplotlib>=3.8"]
 
 [project.scripts]

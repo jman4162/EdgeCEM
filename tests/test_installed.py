@@ -65,6 +65,7 @@ def test_front_plate_shadows_the_one_behind():
     assert np.all(below.lit[both.region_mask("back")] == 1)
 
 
+@pytest.mark.filterwarnings("ignore:closed conductor")
 @pytest.mark.parametrize(
     ("platform", "height"),
     [
@@ -143,6 +144,7 @@ def test_origins_are_required_for_antenna_sources():
 
 
 @pytest.mark.slow
+@pytest.mark.filterwarnings("ignore:closed conductor")
 @pytest.mark.parametrize(
     "wall",
     [LayerStack([Layer(0.02, 3.5)]), TwoSheets(4.0, 0.03, 0.21)],
@@ -168,3 +170,79 @@ def test_radome_may_sit_close_to_a_jointly_solved_platform(wall):
         g, h = (np.sum(np.abs(x @ a) ** 2, axis=1) for x in (e, m))
         main = g > 0.5 * g.max()
         assert np.sqrt(np.mean((10 * np.log10(h[main] / g[main])) ** 2)) < 0.25
+
+
+def test_po_auto_orients_inverted_closed_platform():
+    bare = FiniteArray.from_positions(DIPOLE, [(0, 0, 1.5)]).solve(F, 70.0)
+    body = cylinder(0.8, 4.0, 0.2).rotate("y", 90)
+    a = install(bare, body)
+    b = install(bare, body.flipped())
+    assert b.platform.lit_fraction.mean() > 0.1
+    th = np.radians([0, 30, 60])
+    np.testing.assert_allclose(
+        a.embedded_field(th, 0 * th), b.embedded_field(th, 0 * th), atol=1e-9
+    )
+
+
+def test_solve_installed_warns_about_closed_platform_resonance():
+    array = FiniteArray.from_positions(DIPOLE, [(0, 0, 0)])
+    body = box(0.72, 0.72, 0.72, 0.14).translate((0, 0, -0.86))
+    with pytest.warns(AccuracyWarning, match="closed conductor"):
+        solve_installed(array, body, F, 70.0)
+
+
+@pytest.mark.filterwarnings("ignore:closed conductor")
+def test_vivaldi_on_platform_ledge_lights_top_face_and_matches_full_mom():
+    from edgecem.primitives import vivaldi
+
+    elem = vivaldi(0.5, 1.5, 0.45, 0.04, 0.14)
+    array = FiniteArray.rectangular(elem, 2, 2, 0.5, 0.5).on_ground(0.15, 0.14)
+    ledge = box(3.5, 2.5, 0.6, 0.14).translate((3.0, 0.0, -0.1))  # top at +0.2, above z=0 base
+    fast = install(array.solve(F, 150.0), ledge)
+    full = solve_installed(array, ledge, F, 150.0)
+    assert fast.platform.lit_fraction.mean() > 0.2
+    s_fast, s_full = fast.scan([0, 30, 60], 0), full.scan([0, 30, 60], 0)
+    assert np.abs(s_fast.realized_gain - s_full.realized_gain).max() < 0.7
+
+
+def test_ray_origins_stay_with_their_element_whichever_way_the_array_faces():
+    from edgecem.installed import _ray_origins
+    from edgecem.primitives import vivaldi
+
+    heights = [(0, 0, z) for z in (0.0, 0.6, 1.2)]
+    stack = FiniteArray.from_positions(DIPOLE.rotate("y", 90), heights)
+    np.testing.assert_allclose(_ray_origins(stack), stack.mesh.port_positions, atol=1e-9)
+    element = vivaldi(0.5, 1.5, 0.45, 0.04, 0.14)
+    up = FiniteArray.rectangular(element, 2, 2, 0.5, 0.5).on_ground(0.15, 0.14)
+    origins = _ray_origins(up)
+    assert np.all(origins[:, 2] > up.mesh.port_positions[:, 2] + 0.2)
+    np.testing.assert_allclose(origins[:, :2], up.mesh.port_positions[:, :2], atol=0.02)
+    sideways = replace(up, mesh=up.mesh.rotate("y", 90))
+    turned = np.column_stack([origins[:, 2], origins[:, 1], -origins[:, 0]])
+    np.testing.assert_allclose(_ray_origins(sideways), turned, atol=1e-9)
+
+
+@pytest.mark.slow
+@pytest.mark.filterwarnings("ignore:closed conductor")
+def test_physical_optics_holds_at_steep_scan_until_the_beam_meets_the_platform():
+    """Supports the planner's 30 degree clearance between a beam and the platform."""
+    ground = plate(2.5, 2.5, 0.13).translate((0, 0, -0.25))
+    array = FiniteArray.rectangular(strip_dipole(0.46, 0.02, 8), 4, 4, 0.5, 0.5, [ground])
+    bare = array.solve(C0, 70.0)
+    theta, phi = (x.ravel() for x in np.radians(np.mgrid[0:181:3.0, 0:360:10.0]))
+
+    def worst(body, scan, plane):
+        a = bare.steering_weights(np.radians(scan), np.radians(plane))
+        g, h = (np.sum(np.abs(f @ a) ** 2, axis=1) for f in body)
+        main = h > 0.5 * h.max()
+        return np.abs(10 * np.log10(g[main] / h[main])).max()
+
+    def both(body):
+        pair = install(bare, body), solve_installed(array, body, C0, 70.0)
+        return [x.embedded_field(theta, phi) for x in pair]
+
+    below = both(cylinder(1.0, 5.0, 0.14).rotate("y", 90).translate((0, 0, -2.0)))
+    assert max(worst(below, t, 0) for t in (60, 75, 90)) < 0.5  # 52 to 22 degrees clear
+    bulkhead = both(box(3.5, 0.3, 2.2, 0.13).translate((0, 2.2, -0.6)))
+    assert worst(bulkhead, 45, 90) < 0.3  # 31 degrees clear
+    assert worst(bulkhead, 85, 90) > 1.0  # the beam meets the platform

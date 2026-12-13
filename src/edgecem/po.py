@@ -53,6 +53,9 @@ def solve_po(
         Points the light comes from, for deciding what is shadowed: one for all
         excitations or one each. Not needed for a plane wave.
     """
+    if platform.n_triangles == 0:
+        raise ValueError("platform mesh has no triangles")
+    platform = platform.oriented_outward()
     lam, k = wavelength(frequency), wavenumber(frequency)
     notes = []
     if platform.max_edge > 0.36 * lam:
@@ -81,6 +84,11 @@ def solve_po(
     side = np.zeros((len(pts), len(starts)))
     for c, start in enumerate(starts):
         lit[:, c], side[:, c] = _visible(platform, pts, owner, normals, start)
+    if not np.any(lit):
+        notes.append(
+            "no part of the platform is lit by the source; check placement, occlusion and normals"
+        )
+        warnings.warn(notes[-1], AccuracyWarning, stacklevel=2)
     factor = np.broadcast_to(2 * side * lit, (len(pts), cases))
     weight = platform.areas[owner] / 3
     j = np.cross(normals[:, :, None], h, axis=1) * (weight[:, None] * factor)[:, None, :]

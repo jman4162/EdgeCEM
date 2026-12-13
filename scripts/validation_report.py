@@ -2,7 +2,7 @@
 
     uv run python scripts/validation_report.py
 
-Takes about five minutes on a 14-core laptop and needs the ``dev`` dependency group. The
+Takes about nine minutes on a 14-core laptop and needs the ``dev`` dependency group. The
 Bempp-cl comparison needs its own environment and is the only number copied in by hand; see
 ``scripts/crosscheck_bempp.py``.
 """
@@ -232,27 +232,47 @@ def radomes() -> Iterator[Row]:
         off < 1e-10,
     )
     walls = {
-        "monolithic": test_radome.WALL,
+        "thin monolithic": test_radome.WALL,
         "A-sandwich": test_radome.SANDWICH,
         "half-wave": LayerStack.half_wave(F, 4.0),
+        "dense monolithic, at the planner's head-on limit,": LayerStack([Layer(0.04, 4.0)]),
+        "detuned half-wave, near the oblique limit,": LayerStack([Layer(0.24, 4.0)]),
     }
+    large, small = (2.0, 2.15, 2.3, 2.5, 2.8, 3.1, 3.6, 4.0), (1.5, 1.6, 1.7, 1.85)
     for name, wall in walls.items():
-        error = {
-            (r, p): test_radome.shell_error(wall, r, pos)
-            for r in (2.0, 3.0, 4.0)
-            for p, pos in (("centre", (0, 0, 0)), ("z", (0, 0, r / 2)), ("y", (0, r / 2, 0)))
-        }
-        text = ", ".join(
-            f"{max(v for (q, _), v in error.items() if q == r):.2f}" for r in (2.0, 3.0, 4.0)
-        )
+        error = shell_errors(wall, large)
         yield Row(
-            f"Dipole in a closed {name} shell of radius 2, 3 and 4 wavelengths, worst of three "
-            "positions",
+            f"Dipole in a closed {name} shell, 8 radii from 2 to 4, 4 positions",
             "Exact modal series",
             "< 0.3 dB RMS",
-            f"{text} dB",
-            max(error.values()) < 0.3,
+            f"at most {error.max():.2f} dB, median {np.median(error):.2f} dB",
+            bool(error.max() < 0.3),
         )
+        error = shell_errors(wall, small)
+        yield Row(
+            "Same, 4 radii from 1.5 to 1.85",
+            "Exact modal series",
+            "none set",
+            f"at most {error.max():.2f} dB, median {np.median(error):.2f} dB",
+            None,
+        )
+    error = shell_errors(test_radome.WALL, small + large, nulls=True)
+    yield Row(
+        "Thin monolithic shell, all 12 radii, counting directions where the shell cancels the "
+        "field",
+        "Exact modal series",
+        "none set",
+        f"at most {error.max():.2f} dB, median {np.median(error):.2f} dB",
+        None,
+    )
+    error = shell_errors(LayerStack([Layer(0.125, 4.0)]), large)
+    yield Row(
+        "Quarter-wave shell, which the planner refuses, 8 radii from 2 to 4",
+        "Exact modal series",
+        "none set",
+        f"at most {error.max():.2f} dB, median {np.median(error):.2f} dB",
+        None,
+    )
     one = test_radome.shell_error(test_radome.WALL, 3.0, (0, 1.5, 0), coupled=False)
     two = test_radome.shell_error(test_radome.WALL, 3.0, (0, 1.5, 0))
     yield Row(
@@ -313,6 +333,55 @@ def radomes() -> Iterator[Row]:
             None,
         )
 
+    pair = FiniteArray.rectangular(
+        strip_dipole(0.46, 0.02, 8),
+        2,
+        2,
+        0.5,
+        0.5,
+        [plate(1.5, 1.5, 0.13).translate((0, 0, -0.25))],
+    )
+    wall = TwoSheets(4.0, 0.03, 0.23)
+    for name, array, radome in (
+        (
+            "2x2 array, whose beam is broad, under a sandwich ogive 5 long",
+            pair,
+            Radome.ogive(wall, 1.8, 5.0, 0.15).translate((0, 0, -0.2)),
+        ),
+        (
+            "Same 2x2 array under a sandwich dome of radius 1.7",
+            pair,
+            Radome.dome(wall, 1.7, 0.15).translate((0, 0, -0.2)),
+        ),
+        (
+            "3x3 array under a sandwich dome of radius 2.2",
+            a,
+            Radome.dome(wall, 2.2, 0.15).translate((0, 0, -0.2)),
+        ),
+    ):
+        alone = array.solve(F, 70.0)
+        full, fast = solve_with_two_sheets(array, radome, F, 70.0), cover(alone, radome)
+        yield Row(
+            name,
+            "Both skins as sheets inside the moment-method matrix",
+            "published",
+            radome_error(alone, full, fast),
+            None,
+        )
+
+
+def shell_errors(wall: LayerStack, radii: tuple[float, ...], nulls: bool = False) -> np.ndarray:
+    """Error for each radius and for a dipole at the centre, on two axes and between them."""
+    return np.array(
+        [
+            [
+                test_radome.shell_error(wall, r, p, nulls=nulls)
+                for p in ((0, 0, 0), (0, 0, r / 2), (0, r / 2, 0), (0, 0.4 * r, 0.3 * r))
+            ]
+            for r in radii
+        ]
+    )
+
 
 def radome_error(alone: ArrayResult, full: ArrayResult, fast: RadomeResult) -> str:
     """Differences in insertion loss, boresight error and S over both principal planes."""
@@ -369,13 +438,35 @@ def platforms() -> Iterator[Row]:
     for name, a, body, z0 in cases:
         fast, full = install(a.solve(F, z0), body), solve_installed(a, body, F, z0)
         yield Row(name, "Full moment method", "published", pattern_error(fast, full), None)
+    ground = plate(2.5, 2.5, 0.13).translate((0, 0, -0.25))
+    wide = FiniteArray.rectangular(dipole, 4, 4, 0.5, 0.5, [ground])
+    for name, body, scans in (
+        (
+            "4x4 array above a cylinder, scanned along it to 60, 75 and 90 degrees",
+            cylinder(1.0, 5.0, 0.14).rotate("y", 90).translate((0, 0, -2.0)),
+            [(60, 0), (75, 0), (90, 0)],
+        ),
+        (
+            "Same array beside a bulkhead, scanned to 31 degrees from its edge",
+            box(3.5, 0.3, 2.2, 0.13).translate((0, 2.2, -0.6)),
+            [(45, 90)],
+        ),
+        (
+            "Same, scanned into the bulkhead, which the planner refuses",
+            box(3.5, 0.3, 2.2, 0.13).translate((0, 2.2, -0.6)),
+            [(85, 90)],
+        ),
+    ):
+        fast, full = install(wide.solve(F, 70.0), body), solve_installed(wide, body, F, 70.0)
+        text = pattern_error(fast, full, scans)
+        yield Row(name, "Full moment method", "published", text, None)
     wall = test_radome.SANDWICH
     radome = Radome.dome(wall, 2.4, 0.14)
     body = aircraft.translate((0, 0, -0.75))
     fast = install(cover(array.solve(F, 70.0), radome), body)
     full = cover(solve_installed(array, body, F, 70.0), radome)
     yield Row(
-        "Same array under an A-sandwich dome on the aircraft",
+        "4x4 array under an A-sandwich dome on the aircraft",
         "Array and aircraft in one matrix, same wall model",
         "published",
         pattern_error(fast, full),
@@ -383,12 +474,15 @@ def platforms() -> Iterator[Row]:
     )
 
 
-def pattern_error(fast: object, full: object) -> str:
+def pattern_error(
+    fast: object, full: object, scans: list[tuple[float, float]] | None = None
+) -> str:
     """Error against full MoM in the main beam and below the platform, worst of the scans."""
     th, ph = np.radians(np.arange(0, 181, 3.0)), np.radians(np.arange(0, 360, 15))
     tt, pp = (x.ravel() for x in np.meshgrid(th, ph))
     a, b = (r.embedded_field(tt, pp) for r in (fast, full))
-    scans = [(0, 0)] if b.shape[2] == 1 else [(0, 0), (30, 0), (30, 90), (60, 0), (60, 90)]
+    if scans is None:
+        scans = [(0, 0)] if b.shape[2] == 1 else [(0, 0), (30, 0), (30, 90), (60, 0), (60, 90)]
     beam, point, dark = [], [], []
     for t, p in scans:
         w = full.steering_weights(np.radians(t), np.radians(p))
@@ -455,8 +549,14 @@ NOTES = """## Missed targets and weak spots
   NEC2, which solves for the current, agrees with EdgeCEM where the theory does not.
 - **Change in S under a radome.** Where the wall reflects little, the change is a few thousandths
   and the model's error is about as large. Read changes below 0.01 as zero.
-- **Closed shells.** The wall model treats a curved wall as locally flat. The error falls as
-  the radius grows. The planner states 0.5 dB for domes and 0.8 dB for ogives.
+- **Closed shells.** The wall model treats a curved wall as locally flat, so the error falls as
+  the radius grows. It rises with the wall's reflection, because every wave thrown back across
+  the radome picks up the error again. The planner states 0.6 dB for domes of radius 2 and up
+  and 0.8 dB for smaller domes and ogives, and refuses walls that reflect too much.
+- **How the shell error is counted.** Directions count when the exact field is within 10 dB of
+  its peak with the shell as well as without it. An earlier version left out "with the shell" and
+  used radii 2, 3 and 4 only. Between those radii a shell can cancel the field in one direction,
+  and the error in decibels there outweighs all others. The table has a row for that count too.
 
 ## What has not been checked
 

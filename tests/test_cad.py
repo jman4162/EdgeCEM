@@ -119,3 +119,42 @@ def test_bad_requests(tmp_path):
     (tmp_path / "a.stl").write_text("x")
     with pytest.raises(ValueError, match="unit must be"):
         load_mesh(tmp_path / "a.stl", 0.1, unit="furlong")
+    with pytest.raises(ValueError, match="timeout"):
+        load_mesh(tmp_path / "a.stl", 0.1, timeout=0.0)
+
+
+def test_inverted_msh_is_oriented_outward_and_sparse_tags_stay_compact(tmp_path):
+    from edgecem.primitives import box
+
+    inv = box(1.0, 1.0, 1.0, 0.5).flipped()
+    base = 10_000_000_000  # would allocate ~80 GB if indexed densely by max tag
+    nv, nt = inv.n_vertices, inv.n_triangles
+    lines = [
+        "$MeshFormat",
+        "4.1 0 8",
+        "$EndMeshFormat",
+        "$Entities",
+        "0 0 1 0",
+        "1 -1 -1 -1 1 1 1 0 0",
+        "$EndEntities",
+        "$Nodes",
+        f"1 {nv} {base} {base + nv - 1}",
+        f"2 1 0 {nv}",
+        *[str(base + i) for i in range(nv)],
+        *[f"{v[0]:.12g} {v[1]:.12g} {v[2]:.12g}" for v in inv.vertices],
+        "$EndNodes",
+        "$Elements",
+        f"1 {nt} 1 {nt}",
+        f"2 1 2 {nt}",
+        *[
+            f"{i + 1} {base + t[0]} {base + t[1]} {base + t[2]}"
+            for i, t in enumerate(inv.triangles)
+        ],
+        "$EndElements",
+    ]
+    path = tmp_path / "inverted_sparse.msh"
+    path.write_text("\n".join(lines) + "\n")
+    m = load_mesh(path, 0.5)
+    assert m.is_closed
+    volume = np.einsum("ij,ij->i", m.centroids, m.normals) @ m.areas / 3
+    assert volume == pytest.approx(1.0, rel=1e-6)

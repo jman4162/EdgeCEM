@@ -112,6 +112,35 @@ def test_wall_response(server):
         incidence_deg=[90],
     )
     assert bad["status"] == "failed"
+    neg_f = call(
+        server,
+        "edgecem_wall_response",
+        layers=half_wave,
+        frequencies_hz=[-10e9],
+        incidence_deg=[0],
+    )
+    assert neg_f["status"] == "failed"
+    opaque = call(
+        server,
+        "edgecem_wall_response",
+        layers=[{"thickness_m": 5.0, "eps_r": 10.0, "loss_tangent": 1.0}],
+        frequencies_hz=[10e9],
+        incidence_deg=[0],
+    )
+    assert opaque["response"][0]["loss_te_db"] == pytest.approx(300.0)
+    json.dumps(opaque, allow_nan=False)
+
+
+def test_zero_radius_returns_clean_error_not_assertion_error(server):
+    bad = SMALL | {
+        "radome": {
+            "shape": "dome",
+            "radius_m": 0.0,
+            "layers": [{"thickness_m": 0.001, "eps_r": 2.0}],
+        }
+    }
+    with pytest.raises(Exception, match="radius_m"):
+        call(server, "edgecem_plan", problem=bad)
 
 
 def test_apab_entry_point_resolves_and_exports(tmp_path):

@@ -32,6 +32,15 @@ def test_static_potentials_match_brute_force(r):
     np.testing.assert_allclose(got, want, atol=1e-8)
 
 
+@pytest.mark.parametrize("eps", [1e-8, 1e-10, 1e-11, 1e-12])
+def test_static_potentials_stays_finite_near_edge_interior(eps):
+    tri = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.0]])
+    r = np.array([0.1, 0.0, eps])
+    got = kn.static_potentials(r, tri, NORMAL)
+    assert all(np.isfinite(got))
+    assert got[0] == pytest.approx(1.3592763, abs=1e-5)
+
+
 def test_static_self_integral_matches_the_closed_form():
     """Double integral of 1/R over an equilateral triangle: (3 ln 3 / 4... ) via perimeter form."""
     v = np.array([[0, 0, 0], [1, 0, 0], [0.5, np.sqrt(3) / 2, 0]])

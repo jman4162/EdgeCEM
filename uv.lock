@@ -725,7 +725,7 @@ requires-dist = [
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.26,<2" },
     { name = "numba", specifier = ">=0.62" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "phased-array-modeling", marker = "extra == 'pam'", specifier = ">=1.5" },
+    { name = "phased-array-modeling", marker = "extra == 'pam'", specifier = ">=1.9" },
     { name = "scipy", specifier = ">=1.11" },
 ]
 provides-extras = ["cad", "mcp", "pam", "plot"]

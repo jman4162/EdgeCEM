@@ -6,6 +6,7 @@ import os
 import warnings
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -36,8 +37,17 @@ def estimate_memory(unknowns: int, precision: str = "double") -> float:
 
 
 def physical_memory() -> float:
-    """Installed memory in bytes."""
-    return float(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    """Installed memory in bytes, capped by the Linux cgroup v2 limit when set."""
+    host = float(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    cgroup = Path("/sys/fs/cgroup/memory.max")
+    if cgroup.is_file():
+        try:
+            text = cgroup.read_text(encoding="ascii").strip()
+            if text.isdigit():
+                return min(host, float(int(text)))
+        except OSError:
+            pass
+    return host
 
 
 @dataclass
@@ -55,7 +65,7 @@ class MoMSystem:
     sheet: ComplexArray | None
     incidence: FloatArray
     diagnostics: Diagnostics
-    _lu: tuple[np.ndarray, np.ndarray]
+    _lu: tuple[np.ndarray, np.ndarray] | None
     _corner: csr_matrix
     _gram: csr_matrix | None
     port_currents: ComplexArray = field(init=False)
@@ -76,8 +86,17 @@ class MoMSystem:
         """Number of ports."""
         return int(self.incidence.shape[1])
 
+    def release_factorization(self) -> None:
+        """Free the dense LU matrix after port currents and admittance have been computed."""
+        self._lu = None
+
     def solve(self, rhs: ArrayLike) -> ComplexArray:
         """Basis coefficients for tested fields ``rhs`` (n, n_cases) with ports shorted."""
+        if self._lu is None:
+            raise RuntimeError(
+                "this system's factorization was released to free memory; solve again to add "
+                "new excitations"
+            )
         b = np.asarray(rhs, dtype=complex)
         if b.shape[1] == 0:
             return np.zeros_like(b)
@@ -89,7 +108,10 @@ class MoMSystem:
         x = np.zeros_like(b)
         r, previous = b, np.inf
         for _ in range(12):
-            x += lu_solve(self._lu, r.astype(np.complex64), trans=1, check_finite=False)
+            r_norm = np.linalg.norm(r, axis=0)
+            scale = np.where(r_norm > 0, r_norm, 1.0)
+            step = lu_solve(self._lu, (r / scale).astype(np.complex64), trans=1, check_finite=False)
+            x += step * scale
             r = b - self._apply(x)
             worst = float(np.max(np.linalg.norm(r, axis=0) / norm))
             if worst < 1e-10:
@@ -333,10 +355,8 @@ def _accuracy_notes(mesh: Mesh, k: float) -> list[str]:
             f"coarse mesh: the longest edge is {mesh.max_edge / lam:.2f} wavelengths; "
             "keep it below 0.2"
         )
-    centre = 0.5 * (mesh.vertices.min(axis=0) + mesh.vertices.max(axis=0))
-    radius = float(np.linalg.norm(mesh.vertices - centre, axis=1).max())
     # the lowest interior resonance of a sphere is at ka = 2.744
-    if mesh.is_closed and k * radius > 2.7:
+    if any(k * radius > 2.7 for radius in mesh.closed_component_radii()):
         notes.append(
             "closed conductor: the EFIE has spurious interior resonances at isolated "
             "frequencies; compare with a nearby frequency"

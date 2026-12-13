@@ -25,7 +25,14 @@ _STATES_UNIT = {".step", ".stp", ".iges", ".igs"}
 _CAD = _STATES_UNIT | {".brep"}
 
 
-def load_mesh(path: str | Path, max_edge: float, unit: str = "m", name: str | None = None) -> Mesh:
+def load_mesh(
+    path: str | Path,
+    max_edge: float,
+    unit: str = "m",
+    name: str | None = None,
+    *,
+    timeout: float = 120.0,
+) -> Mesh:
     """Read a surface from STEP, IGES, BREP, STL or MSH and return it in metres.
 
     Parameters
@@ -41,14 +48,18 @@ def load_mesh(path: str | Path, max_edge: float, unit: str = "m", name: str | No
         files carry their own unit and ignore this.
     name : str, optional
         Region name. Physical groups in the file, if any, keep their own names.
+    timeout : float
+        Seconds before aborting the gmsh subprocess.
     """
     file = Path(path)
     if not file.is_file():
         raise FileNotFoundError(file)
     if unit not in _UNITS:
         raise ValueError(f"unit must be one of {sorted(_UNITS)}, got {unit!r}")
-    if not max_edge > 0:
+    if not (np.isfinite(max_edge) and max_edge > 0):
         raise ValueError("max_edge must be positive")
+    if not (np.isfinite(timeout) and timeout > 0):
+        raise ValueError("timeout must be positive")
     kind = file.suffix.lower()
     if kind not in _CAD | {".stl", ".msh"}:
         raise ValueError(f"cannot read {kind!r} files; use STEP, IGES, BREP, STL or MSH")
@@ -59,16 +70,38 @@ def load_mesh(path: str | Path, max_edge: float, unit: str = "m", name: str | No
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder) / "mesh.npz"
         command = [sys.executable, "-m", "edgecem.cad", str(file.resolve()), str(out)]
-        run = subprocess.run(
-            [*command, repr(max_edge / scale)], capture_output=True, text=True, check=False
-        )
+        try:
+            run = subprocess.run(
+                [*command, repr(max_edge / scale)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise TimeoutError(
+                f"timed out reading {file.name} after {timeout:g} s; the file may be too "
+                "large or detailed for this mesh size"
+            ) from error
         if run.returncode != 0 or not out.is_file():
             reason = run.stderr.strip().splitlines()[-1:] or ["gmsh stopped without a message"]
             raise ValueError(f"could not read {file.name}: {reason[0]}")
         with np.load(out) as data:
-            regions = tuple(str(r) or name or file.stem for r in data["regions"])
-            mesh = Mesh(data["vertices"], data["triangles"], tags=data["tags"], regions=regions)
-    mesh = mesh.scale(scale)
+            raw_regions = [str(r) or name or file.stem for r in data["regions"]]
+            unique_regions: list[str] = []
+            remap = []
+            for label in raw_regions:
+                if label not in unique_regions:
+                    unique_regions.append(label)
+                remap.append(unique_regions.index(label))
+            tags = np.asarray(remap, dtype=np.int64)[data["tags"]]
+            mesh = Mesh(
+                data["vertices"],
+                data["triangles"],
+                tags=tags,
+                regions=tuple(unique_regions),
+            )
+    mesh = mesh.scale(scale).oriented_outward()
     if mesh.max_edge > 1.6 * max_edge:
         warnings.warn(
             f"{file.name}: the longest edge is {mesh.max_edge:.3g} m against a target of "
@@ -108,8 +141,9 @@ def _read(gmsh: Any, file: Path, kind: str, size: float) -> None:
 
 def _collect(gmsh: Any) -> dict[str, np.ndarray]:
     tags, xyz, _ = gmsh.model.mesh.getNodes()
-    index = np.zeros(int(tags.max()) + 1 if len(tags) else 1, dtype=np.int64)
-    index[tags.astype(np.int64)] = np.arange(len(tags))
+    node_tags = tags.astype(np.int64)
+    order = np.argsort(node_tags)
+    sorted_tags = node_tags[order]
     groups = {}
     for dim, group in gmsh.model.getPhysicalGroups(2):
         label = gmsh.model.getPhysicalName(dim, group) or f"group {group}"
@@ -125,7 +159,15 @@ def _collect(gmsh: Any) -> dict[str, np.ndarray]:
                 raise ValueError("only three-node triangles are supported; remesh the file")
             if label not in regions:
                 regions.append(label)
-            t = index[node.astype(np.int64)].reshape(-1, 3)
+            elem_nodes = node.astype(np.int64)
+            pos = np.searchsorted(sorted_tags, elem_nodes)
+            if (
+                len(sorted_tags) == 0
+                or np.any(pos >= len(sorted_tags))
+                or np.any(sorted_tags[pos] != elem_nodes)
+            ):
+                raise ValueError("mesh elements refer to missing node tags")
+            t = order[pos].reshape(-1, 3)
             tris.append(t)
             region.append(np.full(len(t), regions.index(label)))
     if not tris:

@@ -63,6 +63,8 @@ class Radome:
         cls, stack: LayerStack, radius: float, max_edge: float, half_angle: float = np.pi / 2
     ) -> Radome:
         """Spherical cap centred on the origin, reaching ``half_angle`` from the z axis."""
+        if not (np.isfinite(radius) and radius > 0 and np.isfinite(max_edge) and max_edge > 0):
+            raise ValueError("radius and max_edge must be positive and finite")
         if not 0 < half_angle <= np.pi:
             raise ValueError("half_angle must lie in (0, pi]")
         t = np.linspace(half_angle, 0, _steps(radius * half_angle, max_edge) + 1)
@@ -75,6 +77,15 @@ class Radome:
     @classmethod
     def ogive(cls, stack: LayerStack, base_radius: float, length: float, max_edge: float) -> Radome:
         """Tangent ogive with its base on ``z = 0`` and its tip on the z axis."""
+        if not (
+            np.isfinite(base_radius)
+            and base_radius > 0
+            and np.isfinite(length)
+            and length > 0
+            and np.isfinite(max_edge)
+            and max_edge > 0
+        ):
+            raise ValueError("base_radius, length and max_edge must be positive and finite")
         if length < base_radius:
             raise ValueError("a tangent ogive is at least as long as its base radius")
         rho = (base_radius**2 + length**2) / (2 * base_radius)
@@ -186,7 +197,7 @@ def cover(
     rays = rays / np.linalg.norm(rays, axis=1, keepdims=True)
     e, h = system.sources(currents).fields(k, pts)
     (j, m), back = wall.respond(e, h, rays)
-    grazing = wall.grazing_fraction
+    grazing = wall.grazing_fraction or 0.0
     reference = _size(j, m)
     step_j, step_m = j, m
     history = [1.0]
@@ -254,6 +265,10 @@ def _check_geometry(antenna: ArrayResult, radome: Radome, notes: list[str]) -> N
             f"radome mesh edges reach {radome.mesh.max_edge / lam:.2f} wavelengths; use 0.2 or less"
         )
         warnings.warn(notes[-1], AccuracyWarning, stacklevel=3)
+    strong = reflects_too_much(radome.stack, antenna.frequency)
+    if strong is not None:
+        notes.append(strong)
+        warnings.warn(notes[-1], AccuracyWarning, stacklevel=3)
     gap = clearance(antenna.array.mesh, radome.mesh) - radome.stack.thickness / 2
     if gap <= 0:
         raise ValueError("the radome wall touches or cuts through the antenna")
@@ -274,7 +289,7 @@ class _Wall:
         self.stack, self.frequency = stack, frequency
         self.k = wavenumber(frequency)
         self.normals, self.area = normals, area
-        self.grazing_fraction = 0.0
+        self.grazing_fraction: float | None = None
 
     def respond(
         self, e: ComplexArray, h: ComplexArray, rays: FloatArray | None
@@ -337,7 +352,7 @@ class _Wall:
         return currents(on_e + back_e, on_h + back_h), currents(back_e, back_h)
 
     def _record_grazing(self, flux: FloatArray, c: FloatArray) -> None:
-        if self.grazing_fraction == 0.0:
+        if self.grazing_fraction is None:
             power = self.area[:, None] * flux
             total = float(power.sum())
             steep = float(power[c < np.cos(np.radians(70))].sum())
@@ -395,6 +410,35 @@ def thin_sheet_error(stack: LayerStack, frequency: float, up_to: float = np.pi /
     te = np.abs(2 * c / (2 * c + y) - exact.t_te * centre)
     tm = np.abs(2 / (2 + y * c) - exact.t_tm * centre)
     return float(max(te.max(), tm.max()))
+
+
+def wall_reflection(stack: LayerStack, frequency: float) -> tuple[float, float, bool]:
+    """Field reflected by a flat wall: head-on, at most within 60 degrees, and its trend.
+
+    The last value is true when reflection falls as incidence steepens, which is so for walls
+    thicker than the one that lets a head-on wave through.
+    """
+    r = stack.response(frequency, np.cos(np.radians(np.linspace(0.0, 60.0, 13))))
+    te, tm = np.abs(r.r_te), np.abs(r.r_tm)
+    return float(te[0]), float(max(te.max(), tm.max())), bool(te[6] < te[0])
+
+
+def reflects_too_much(stack: LayerStack, frequency: float) -> str | None:
+    """Why the locally flat model should not be trusted for this wall, or ``None``.
+
+    The model adds up the waves thrown back across the radome one pass at a time, each with the
+    locally flat approximation. Errors grow with every pass, so they follow the reflection. The
+    limits come from closed shells solved exactly; see ``docs/validation.md``.
+    """
+    head_on, worst, falling = wall_reflection(stack, frequency)
+    limit = 0.1 if falling else 0.35
+    if head_on <= limit and worst <= 0.6:
+        return None
+    return (
+        f"the wall reflects {head_on:.2f} of the field head-on (limit {limit:g}) and up to "
+        f"{worst:.2f} within 60 degrees (limit 0.6); the locally flat wall model was off by 1 dB "
+        "or more for some walls like this. A half-wave, thinner or sandwich wall reflects less"
+    )
 
 
 @dataclass(frozen=True)

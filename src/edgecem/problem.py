@@ -8,6 +8,7 @@ at the origin and faces +z.
 from __future__ import annotations
 
 import dataclasses
+import math
 import types
 import typing
 from dataclasses import dataclass, field
@@ -152,31 +153,90 @@ class Problem:
 
     def __post_init__(self) -> None:
         """Reject values that cannot describe a physical problem."""
-        a = self.array
+        a, e = self.array, self.array.element
         checks = [
             (bool(self.frequencies_hz), "frequencies_hz is empty"),
-            (all(f > 0 for f in self.frequencies_hz), "frequencies_hz must be positive"),
+            (
+                all(_pos(f) for f in self.frequencies_hz),
+                "frequencies_hz must be positive and finite",
+            ),
+            (
+                len(set(self.frequencies_hz)) == len(self.frequencies_hz),
+                "frequencies_hz must not contain duplicate frequencies",
+            ),
             (a.nx >= 1 and a.ny >= 1, "array.nx and array.ny must be at least 1"),
-            (a.dx_m > 0 and a.dy_m > 0, "array.dx_m and array.dy_m must be positive"),
-            (a.z0_ohm > 0, "array.z0_ohm must be positive"),
-            (self.accuracy_db > 0, "accuracy_db must be positive"),
-            (self.time_limit_min > 0, "time_limit_min must be positive"),
+            (_pos(a.dx_m) and _pos(a.dy_m), "array.dx_m and array.dy_m must be positive"),
+            (_pos(a.z0_ohm), "array.z0_ohm must be positive"),
+            (
+                a.ground_spacing_m is None or _pos(a.ground_spacing_m),
+                "array.ground_spacing_m must be positive",
+            ),
+            (
+                a.ground_margin_m is None or _nonneg(a.ground_margin_m),
+                "array.ground_margin_m must be non-negative",
+            ),
+            (e.length_m is None or _pos(e.length_m), "array.element.length_m must be positive"),
+            (e.width_m is None or _pos(e.width_m), "array.element.width_m must be positive"),
+            (e.mouth_m is None or _pos(e.mouth_m), "array.element.mouth_m must be positive"),
+            (e.slot_m is None or _pos(e.slot_m), "array.element.slot_m must be positive"),
+            (_pos(self.accuracy_db), "accuracy_db must be positive"),
+            (
+                self.memory_limit_gb is None or _pos(self.memory_limit_gb),
+                "memory_limit_gb must be positive",
+            ),
+            (_pos(self.time_limit_min), "time_limit_min must be positive"),
             (bool(self.scan.theta_deg and self.scan.phi_deg), "scan has no angles"),
-            (all(abs(t) <= 90 for t in self.scan.theta_deg), "scan.theta_deg must be within 90"),
+            (
+                all(math.isfinite(t) and abs(t) <= 90 for t in self.scan.theta_deg),
+                "scan.theta_deg must be within 90",
+            ),
+            (all(math.isfinite(p) for p in self.scan.phi_deg), "scan.phi_deg must be finite"),
         ]
         for ok, message in checks:
             if not ok:
                 raise ValueError(message)
         if self.radome is not None:
+            r = self.radome
             needs = {
                 "flat": ("height_m", "size_x_m", "size_y_m"),
                 "dome": ("radius_m",),
                 "ogive": ("radius_m", "length_m"),
             }
-            _require(self.radome, "radome", needs[self.radome.shape])
-            if not self.radome.layers:
+            _require(r, "radome", needs[r.shape])
+            if not r.layers:
                 raise ValueError("radome.layers is empty")
+            for i, layer in enumerate(r.layers):
+                if not (
+                    _pos(layer.thickness_m)
+                    and math.isfinite(layer.eps_r)
+                    and layer.eps_r >= 1
+                    and _nonneg(layer.loss_tangent)
+                ):
+                    raise ValueError(
+                        f"radome.layers[{i}] needs finite thickness_m > 0, eps_r >= 1 and "
+                        "loss_tangent >= 0"
+                    )
+            if not math.isfinite(r.offset_z_m):
+                raise ValueError("radome.offset_z_m must be finite")
+            if r.shape == "flat":
+                assert r.height_m is not None
+                assert r.size_x_m is not None
+                assert r.size_y_m is not None
+                if not (_pos(r.height_m) and _pos(r.size_x_m) and _pos(r.size_y_m)):
+                    raise ValueError("flat radome needs positive height_m, size_x_m and size_y_m")
+            else:
+                assert r.radius_m is not None
+                if not _pos(r.radius_m):
+                    raise ValueError("radome.radius_m must be positive")
+                if r.shape == "dome":
+                    if not (math.isfinite(r.half_angle_deg) and 0 < r.half_angle_deg <= 180):
+                        raise ValueError("radome.half_angle_deg must lie in (0, 180]")
+                else:
+                    assert r.length_m is not None
+                    if not (_pos(r.length_m) and r.length_m >= r.radius_m):
+                        raise ValueError("ogive radome needs length_m >= radius_m > 0")
         if self.platform is not None:
+            pl = self.platform
             needs = {
                 "plate": ("size_m",),
                 "box": ("size_m",),
@@ -184,7 +244,30 @@ class Problem:
                 "sphere": ("radius_m",),
                 "file": ("path",),
             }
-            _require(self.platform, "platform", needs[self.platform.shape])
+            _require(pl, "platform", needs[pl.shape])
+            if not all(math.isfinite(c) for c in pl.center_m):
+                raise ValueError("platform.center_m must be finite")
+            if pl.shape == "plate":
+                assert pl.size_m is not None
+                if not (_pos(pl.size_m[0]) and _pos(pl.size_m[1]) and math.isfinite(pl.size_m[2])):
+                    raise ValueError("plate platform needs positive x and y in size_m")
+            elif pl.shape == "box":
+                assert pl.size_m is not None
+                if not all(_pos(s) for s in pl.size_m):
+                    raise ValueError("box platform needs positive size_m")
+            elif pl.shape == "sphere":
+                assert pl.radius_m is not None
+                if not _pos(pl.radius_m):
+                    raise ValueError("sphere platform needs positive radius_m")
+            elif pl.shape == "cylinder":
+                assert pl.radius_m is not None
+                assert pl.length_m is not None
+                if not (_pos(pl.radius_m) and _pos(pl.length_m)):
+                    raise ValueError("cylinder platform needs positive radius_m and length_m")
+            elif pl.shape == "file":
+                assert pl.path is not None
+                if not pl.path.strip():
+                    raise ValueError("platform.path must not be empty")
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Problem:
@@ -195,6 +278,14 @@ class Problem:
         """JSON-compatible form that :meth:`from_dict` reads back."""
         out: dict[str, Any] = _plain(dataclasses.asdict(self))
         return out
+
+
+def _pos(x: float) -> bool:
+    return math.isfinite(x) and x > 0
+
+
+def _nonneg(x: float) -> bool:
+    return math.isfinite(x) and x >= 0
 
 
 def _require(spec: Any, where: str, names: tuple[str, ...]) -> None:
