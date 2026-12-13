@@ -102,6 +102,9 @@ def test_array_without_a_ground_plane_gets_the_larger_physical_optics_error():
     assert solvers(p)["platform"] is PO_OPEN
     assert p.choice.error_db == 1.7
     assert not plan({**ask, "accuracy_db": 1.5}).feasible
+    # nor is a ground plane that ends at the elements enough
+    ask["array"] |= {"ground_spacing_m": 0.25 * L, "ground_margin_m": 0.05 * L}
+    assert solvers(plan(ask))["platform"] is PO_OPEN
 
 
 def test_platform_in_the_beam_is_not_given_to_physical_optics():

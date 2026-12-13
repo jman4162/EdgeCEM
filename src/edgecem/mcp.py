@@ -14,10 +14,14 @@ import threading
 from pathlib import Path
 from typing import Annotated, Any
 
-import anyio
 import numpy as np
-from mcp.server.fastmcp import FastMCP
-from pydantic import Field
+
+try:
+    import anyio
+    from mcp.server.fastmcp import FastMCP
+    from pydantic import Field
+except ImportError as error:
+    raise ImportError("the agent server needs: pip install 'edgecem[mcp]'") from error
 
 from edgecem import planner
 from edgecem.layers import Layer, LayerStack

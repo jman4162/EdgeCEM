@@ -1,1 +1,181 @@
 # EdgeCEM
+
+Electromagnetic simulation of finite antenna arrays and what surrounds them, in Python:
+
+- **Finite phased arrays.** Every element is solved with its coupling to the others, so edge
+  elements, active match and scan limits come out of the solution. Strip dipoles and all-metal
+  Vivaldi elements are built in.
+- **Reconfigurable surfaces (RIS).** Cells with tunable loads, their coupling included. A new
+  set of load states needs no new field solution.
+- **Radomes.** Walls of any number of dielectric layers, flat, domed or ogive, solved together
+  with the array: insertion loss, beam pointing and the change in active match.
+- **Installed antennas.** The array, with or without its radome, on an aircraft or other
+  platform from a STEP, STL or built-in shape.
+- **A planner.** Describe the problem and the accuracy you need. It assigns a solver to each
+  part, states the expected error, and refuses when no solver it has is good enough.
+
+EdgeCEM is the step between [EdgeFEM](https://pypi.org/project/edgefem/), which solves one
+element in detail, and array or link tools such as
+[phased-array-modeling](https://pypi.org/project/phased-array-modeling/) and
+[OpenSatCom](https://pypi.org/project/opensatcom/).
+
+**Status: alpha.** Results have been checked against exact solutions and other solvers, with the
+errors listed below. None has been compared with a measurement.
+
+![Gain of a 4x4 array alone, under a radome, and on an aircraft](https://raw.githubusercontent.com/jman4162/EdgeCEM/main/docs/figures/07_installed_array.png)
+
+## Install
+
+```bash
+pip install edgecem            # solver, planner, Touchstone and file export
+pip install "edgecem[cad]"     # STEP, IGES, BREP and STL import (gmsh, which is GPL)
+pip install "edgecem[mcp]"     # server for AI agents
+```
+
+Python 3.11 or later on Linux or macOS. The first run compiles the kernels, which took eight
+seconds on a laptop; they are cached after that.
+
+## Solve an array, cover it, install it
+
+```python
+import numpy as np
+from edgecem.array import FiniteArray
+from edgecem.installed import install
+from edgecem.layers import Layer, LayerStack
+from edgecem.primitives import cylinder, plate, strip_dipole
+from edgecem.radome import Radome, cover
+
+f = 10e9
+lam = 299792458 / f
+
+# 4 x 4 dipoles over a finite ground plane
+element = strip_dipole(0.46 * lam, 0.02 * lam, 8)
+ground = plate(2.2 * lam, 2.2 * lam, 0.13 * lam).translate((0, 0, -lam / 4))
+array = FiniteArray.rectangular(element, 4, 4, lam / 2, lam / 2, [ground])
+bare = array.solve(f, z0=70.0)
+print(bare.scan([0, 30, 60], phi_deg=90).realized_gain)  # dBi, mismatch included
+
+# an A-sandwich dome, coupled both ways
+wall = LayerStack.a_sandwich(Layer(0.03 * lam, 4.0, 0.015), Layer(0.18 * lam, 1.1))
+covered = cover(bare, Radome.dome(wall, 2.4 * lam, 0.15 * lam))
+print(covered.compare([0, 30, 60], phi_deg=90).insertion_loss)  # dB
+
+# on a fuselage
+fuselage = cylinder(lam, 8 * lam, 0.15 * lam).rotate("y", 90).translate((0, 0, -1.8 * lam))
+installed = install(covered, fuselage)
+weights = installed.steering_weights(np.radians(30), 0.0)
+pattern = installed.far_field(weights, np.radians(np.arange(0, 181)), [0.0])
+print(10 * np.log10(pattern.realized_gain.max()))
+```
+
+The [examples](https://github.com/jman4162/EdgeCEM/tree/main/examples) cover a Vivaldi array
+from 3 to 10 GHz, a steered RIS, an ogive radome and an aircraft read from STEP.
+
+## Let the planner split the problem
+
+```python
+from edgecem.planner import plan, run
+
+lam = 0.0299792458  # 10 GHz
+problem = {
+    "frequencies_hz": [10e9],
+    "array": {
+        "element": {"type": "dipole"},
+        "nx": 4,
+        "ny": 4,
+        "dx_m": lam / 2,
+        "dy_m": lam / 2,
+        "z0_ohm": 70.0,
+        "ground_spacing_m": lam / 4,
+    },
+    "platform": {
+        "shape": "cylinder",
+        "radius_m": 1.5 * lam,
+        "length_m": 8 * lam,
+        "center_m": [0, 0, -2.5 * lam],
+    },
+    "scan": {"theta_deg": [0, 30, 60], "phi_deg": [0, 90]},
+    "accuracy_db": 1.0,
+}
+p = plan(problem)
+print(p.to_dict()["chosen"])  # method of moments for the array, physical optics for the body
+outcome = run(p, "result")  # writes S-parameters, far-field tables and a summary
+print(outcome.status)  # "ok", or "suspect" with the checks that failed
+```
+
+Ask for `accuracy_db` of 0.5 and the same platform goes into the array's matrix instead. Ask for
+0.1 and the planner refuses and says why. The rules are fixed and listed in the
+[design notes](https://github.com/jman4162/EdgeCEM/blob/main/docs/design.md); no language model
+takes part in them.
+
+## Use it from an AI agent
+
+`edgecem-mcp` serves four tools over the Model Context Protocol: list the solvers and their
+measured errors, plan, run, and look up the transmission of a layered wall. It reads and writes
+files only inside its workspace folder.
+
+```json
+{"mcpServers": {"edgecem": {"command": "edgecem-mcp", "args": ["--workspace", "/path/to/work"]}}}
+```
+
+Installing EdgeCEM next to the
+[Agentic Phased Array Builder](https://github.com/jman4162/agentic-phased-array-builder) also
+makes it appear in that tool's list of EM adapters, and `apab` can import the files a run
+writes. `apab` does not start EdgeCEM runs itself yet, so give the agent both servers.
+
+## How accurate is it
+
+| Case | Reference | Difference |
+|---|---|---|
+| Metal sphere, ka = 2, scattered pattern | Mie series | 0.03 dB RMS |
+| Round wire dipole, input impedance | NEC2 | 0.4% (thin), 4% (thicker) |
+| Strip dipole 0.01 wavelengths wide, input impedance | NEC2 | 9.5%, target was 5% |
+| Vivaldi element, scattered pattern | Bempp-cl | 0.04 dB |
+| Dipole inside layered spherical shells, pattern | Exact series | 0.16 to 0.43 dB RMS, target was 0.3 |
+| Array under thin domes, insertion loss | Wall inside the moment-method matrix | 0.1 dB |
+| Array under ogives, single wall or sandwich, insertion loss | Same | 0.1 to 0.5 dB |
+| 4x4 array on an aircraft, physical optics, main beam | Full method of moments | 0.4 dB RMS |
+| Dipole without a ground plane on the aircraft, main beam | Same | 1.2 dB RMS, 2.9 dB at worst |
+
+[docs/validation.md](https://github.com/jman4162/EdgeCEM/blob/main/docs/validation.md) has every
+comparison, including the missed targets, and is written by a script that measures them.
+
+## What it does not do
+
+- **Dielectric substrates.** Dielectrics exist only as radome walls, so printed patches, printed
+  Vivaldis and substrate-backed RIS cells are out of reach.
+- **Pointing budgets for pointed radomes.** Under an ogive with a dense wall, boresight error was
+  wrong by up to 4 degrees on a 34 degree beam. Treat it as a trend.
+- **Very small changes in match under a radome.** Changes in S below about 0.01 are not resolved.
+- **Shadowed directions on large platforms.** Physical optics has no edge diffraction or creeping
+  waves. Behind the aircraft it was off by a median of up to 13 dB.
+- **Reflections from the platform into the array**, unless both are small enough to solve
+  together. The result carries an estimate of what was left out.
+- **Large arrays.** Memory grows with the square of the unknowns: about 30,000 fit in 14 GB, or
+  roughly 9 x 9 Vivaldi elements.
+- Frequency-selective radomes, rain layers, sharp-tip corrections, GPUs.
+
+On endfire and deep scan: the 5 x 5 Vivaldi example keeps its gain within 1 dB to 45 degrees.
+At 10 GHz it loses 5 dB by 60 degrees, and beyond that its beam stays near 55 degrees whatever
+the command. The scan report shows this instead of assuming the beam went where it was sent.
+
+## Works with
+
+| Package | What EdgeCEM provides |
+|---|---|
+| phased-array-modeling | Embedded element patterns, one per element |
+| OpenSatCom | Coupled-array file for link budgets |
+| metasurface-py | Lattice, and load states for a wanted phase map |
+| EdgeFEM | Far field and platform illumination from a near-field surface it exports |
+| Anything that reads Touchstone | Array S-parameters over frequency |
+
+## Development
+
+```bash
+uv sync --all-extras --group dev
+uv run pytest                                  # about four minutes; -m "not slow" for less
+uv run python scripts/validation_report.py     # rewrites docs/validation.md
+```
+
+MIT licence. NEC2 (through `necpp`) and gmsh are GPL; the first is used only by the tests and the
+second only by the optional `cad` extra.

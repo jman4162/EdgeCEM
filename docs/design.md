@@ -1,0 +1,124 @@
+# Design notes
+
+## What a problem is split into
+
+| Part | Solver | Coupling to the rest |
+|---|---|---|
+| Array, with its ground plane | Method of moments (MoM) | Full, between all elements |
+| Radome | Locally flat layered wall, iterated with the array | Two-way with the array |
+| Radome, electrically thin | Impedance sheet in the array's matrix | Full |
+| Platform, large | Physical optics (PO) | One-way: the platform sees the array and radome |
+| Platform, small or touching | The array's matrix | Full |
+
+Phased arrays, reconfigurable surfaces and finite metasurfaces are the same MoM problem with
+different things connected to the ports. One factorization per frequency gives the port matrix
+and the current for each port. Sources, loads and RIS states then need only small dense algebra.
+
+## Conventions
+
+- Time dependence `exp(+jωt)`, outgoing waves `exp(-jkr)`, SI units, peak phasors, radians.
+  Scan functions and reports take degrees and say so in the argument name.
+- Far field `E(r) = F(θ,φ) exp(-jkr)/r` with `F` in volts and phase at the global origin.
+- An embedded pattern has port *n* driven by a unit incident wave, which carries half a watt,
+  and the other ports matched to `z0`.
+- Realized gain counts mismatch. Each exporter converts to what its consumer expects: phase at the
+  element rather than at the origin, or gain on accepted rather than incident power.
+
+## Method of moments
+
+Galerkin electric-field equation on triangles with Rao-Wilton-Glisson functions. An edge shared
+by *t* triangles carries *t* − 1 functions, which lets a monopole join a ground plane.
+
+- Far triangle pairs use 3-point quadrature. Near pairs subtract `1/R`, integrate it in closed
+  form over the source triangle, and use 7 points for the rest.
+- Near pairs are averaged over both orders, so the matrix is symmetric. Reciprocity is therefore
+  built in and proves nothing.
+- `precision="mixed"` factors in single precision and refines with double-precision residuals. It
+  halves the memory, and raises an error if the refinement stalls.
+- An impedance sheet adds a sparse term. Closed metal surfaces can resonate inside at some
+  frequencies, as with any electric-field equation; the solver warns about closed surfaces.
+
+## Radome model
+
+For each port separately:
+
+1. Compute E and H of the array's currents at the centroid of every wall triangle.
+2. Take the direction of travel from the Poynting vector. Where little net power flows, use the
+   ray from the element.
+3. Split the field into TE and TM at the local incidence angle and apply the exact transfer
+   matrix of the layers, referred to the middle of the wall.
+4. Use the jump in E and H across the wall as equivalent currents. A wall of air gives no jump,
+   so open edges need no special care.
+5. Radiate those currents onto the array and onto the rest of the wall, solve again with the same
+   factorization, and repeat until the change is below the tolerance.
+
+Neither reciprocity nor power balance is enforced, so both are real checks. The wall's own
+re-illumination uses a window that fades out sources near the plane of the observing triangle,
+from 0.1 to 0.3 in the sine of the angle. Those limits are a choice; on
+ogives, halving or doubling them moved insertion loss by less than 0.1 dB and boresight error by
+up to 0.4 degrees.
+
+## Physical optics
+
+`J = 2 n × H` on triangles that an unobstructed ray reaches from the element. No edge
+diffraction, no creeping waves, one bounce. The platform's reflection back into the ports is
+computed afterwards and reported as `platform_reaction`, because the S-parameters leave it out.
+
+## Planner rules
+
+`edgecem.planner` lists every combination of radome and platform solver and applies these rules.
+Distances are in wavelengths at the lowest frequency.
+
+| Solver | Error it states | Refused when |
+|---|---|---|
+| MoM | 0.2 dB | memory or time limit exceeded |
+| Thin-sheet radome | 0.3 dB | the sheet's transmission is off by more than 0.07 below 60° incidence, or it touches the array |
+| Locally flat radome | 0.5 dB, ogive 0.8 dB | closer than 0.5 to the array, radius below 1.5, or within 0.25 of a platform solved by MoM |
+| PO platform | 0.7 dB; 1.5 dB unless a ground plane reaches 0.1 beyond the outer cells | closer than 0.5 to the array, smaller than 3 by 1.5, or within 75° of the array's forward axis |
+
+Errors add up, which is pessimistic. A combination is valid when the sum is within `accuracy_db`
+and it fits the limits; the fastest valid one runs. The rest are returned with the reason against
+each. The stated errors are for gain in the main beam. Sidelobes, shadow regions and pointing
+are worse.
+
+After a run the planner checks power balance, convergence, the radome's reciprocity, the share of
+grazing incidence and the platform's reaction. Any failure makes the status `suspect`.
+
+The unknown count is exact because the meshes are built during planning. Run times are estimates
+from one laptop and can be off by a factor of two or three elsewhere.
+
+## Decisions
+
+**Own MoM instead of wrapping Bempp-cl.** Ports, tunable loads, embedded patterns and PO would
+have been ours to write in either case, and Bempp-cl serves as an independent check instead.
+
+**Numba, not C++, Rust, CUDA, JAX or PyTorch.** For dense matrices memory runs out before time
+does, and a faster language does not change that. Numba keeps the wheel free of compiled code.
+The kernels take and return plain arrays, so C++ can replace them. Apple GPUs lack double
+precision. Automatic differentiation would help RIS optimization, which needs only the port
+matrix and can be done outside.
+
+**Next for large arrays.** Identical elements on a lattice repeat the same matrix blocks. Storing
+each distinct block once would cut a 20 x 20 array of 300 unknowns per element from about 230 GB
+to about 2 GB. It needs an iterative solver and separate handling of the ground plane's edges.
+
+## Related work
+
+- A. Abrardo, A. Toccafondi and M. Di Renzo, *Design of Reconfigurable Intelligent Surfaces by
+  Using S-Parameter Multiport Network Theory: Optimization and Full-Wave Validation*, 2023,
+  [arXiv:2311.06648](https://arxiv.org/abs/2311.06648). Tunable loads on a scattering matrix, with
+  coupling and structural scattering. EdgeCEM's surfaces use the same idea with the matrix computed
+  by its own MoM and a simple coordinate search.
+- M. Di Renzo and P. del Hougne, *Multiport Network Theory for Modeling and Optimizing
+  Reconfigurable Metasurfaces*, 2024, [arXiv:2411.19685](https://arxiv.org/abs/2411.19685). A short
+  survey.
+- G. Kristensson, *Verification of radome problems - Part I*, Lund University TEAT-7262, 2018
+  ([PDF](https://lup.lub.lu.se/search/files/109350390/TEAT_7262.pdf)). Exact series for an
+  off-centre dipole inside one dielectric spherical shell, proposed as a test for approximate
+  radome codes. `edgecem.verify.shell` follows the proposal. It handles several layers and gets
+  there by reciprocity, from the field a plane wave produces at the dipole. The two have not been
+  compared number by number.
+- T. Betcke and M. W. Scroggs, *Bempp-cl: A fast Python based just-in-time compiling boundary
+  element library*, Journal of Open Source Software 6(59), 2879, 2021.
+- T. C. A. Molteno, *NEC2++: An NEC-2 compatible Numerical Electromagnetics Code*, Electronics
+  Technical Reports 2014-3, 2014. The `necpp` package used by the tests.

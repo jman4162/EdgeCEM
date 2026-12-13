@@ -10,6 +10,7 @@ from edgecem.primitives import plate, strip_dipole
 from edgecem.radome import Radome, compare, cover, cover_thin
 from edgecem.results import AccuracyWarning
 from edgecem.verify.shell import centred_dipole_impedance_change, dipole_in_shell
+from two_sheets import TwoSheets, solve_with_two_sheets
 
 F = C0  # one-metre wavelength
 THIN = LayerStack([Layer(0.02, 2.5)])
@@ -175,3 +176,25 @@ def test_ogive_error_stays_within_what_the_docs_state(array, wall, length, loss_
         a, b = (compare(array, r, [0, 15, 30, 45], phi) for r in (full, fast))
         assert np.abs(a.insertion_loss - b.insertion_loss).max() < loss_db
         assert np.abs(a.boresight_error - b.boresight_error).max() < pointing_deg
+
+
+def test_two_sheet_response_is_lossless_and_reduces_to_air():
+    c = np.linspace(0.1, 1, 10)
+    w = TwoSheets(4.0, 0.03, 0.21).response(F, c)
+    for t, r in ((w.t_te, w.r_te), (w.t_tm, w.r_tm)):
+        np.testing.assert_allclose(abs(t) ** 2 + abs(r) ** 2, 1, rtol=1e-12)
+    air = TwoSheets(1.0, 0.03, 0.21).response(F, c)
+    np.testing.assert_allclose(air.t_te, np.exp(-2j * np.pi * 0.21 * c), rtol=1e-12)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("length", [3.0, 5.0])
+def test_sandwich_ogive_matches_two_sheets_solved_in_full(array, length):
+    """A resonant, two-skin wall on a pointed shape: the case the planner's 0.8 dB is for."""
+    ogive = Radome.ogive(TwoSheets(4.0, 0.03, 0.21), 2.0, length, 0.12).translate((0, 0, -0.3))
+    full, fast = solve_with_two_sheets(array.array, ogive, F, 70.0), cover(array, ogive)
+    assert np.abs(full.s - fast.s).max() < 0.01
+    for phi in (0, 90):
+        a, b = (compare(array, r, [0, 15, 30, 45], phi) for r in (full, fast))
+        assert np.abs(a.insertion_loss - b.insertion_loss).max() < 0.35
+        assert np.abs(a.boresight_error - b.boresight_error).max() < 2.5

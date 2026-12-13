@@ -72,15 +72,20 @@ LOCAL_WALL = Method(
     "two-way coupled, locally flat wall",
     0.5,
     "exact layered sphere series: 0.01 to 0.43 dB RMS",
-    ("wall locally flat and incident field locally a plane wave", "no waves guided in the wall"),
+    (
+        "wall locally flat and incident field locally a plane wave",
+        "no waves guided in the wall",
+        "changes in S smaller than about 0.01 are not resolved",
+    ),
     "boresight error within 0.2 degrees RMS of the full-wave sheet on low-contrast domes (34 "
     "degree beam), and 0.8 degrees RMS on denser ones",
 )
 LOCAL_WALL_OGIVE = Method(
     LOCAL_WALL.name,
     0.8,
-    "full-wave thin sheet on ogives of 1.8 to 3 wavelengths base radius: insertion loss within "
-    "0.5 dB; worst for long shapes and dense walls",
+    "full-wave thin sheets on ogives of 1.8 to 3 wavelengths base radius: insertion loss within "
+    "0.6 dB for single walls and 0.3 dB for a sandwich of two sheets; worst for long shapes and "
+    "dense walls",
     (*LOCAL_WALL.approximations, "the tip is sharper than the model allows for"),
     "boresight error was wrong by up to 4 degrees on a 34 degree beam in the cases checked; use "
     "it for trends, not for a pointing budget",
@@ -89,7 +94,8 @@ PO = Method(
     "one-way physical optics",
     0.7,
     "full method of moments for 2x2 and 4x4 arrays with a ground plane above aircraft 8 and 12 "
-    "wavelengths long: main beam within 0.5 dB RMS and 0.8 dB at worst, scanned to 60 degrees",
+    "wavelengths long: main beam within 0.5 dB RMS and 0.8 dB at worst, scanned to 60 degrees; "
+    "the ground plane must reach 0.1 wavelengths beyond the array cells",
     (
         "no edge diffraction or creeping waves, so shadowed directions are unreliable",
         "the platform does not change the antenna's S-parameters",
@@ -99,7 +105,8 @@ PO_OPEN = Method(
     PO.name,
     1.5,
     "full method of moments for a dipole without a ground plane, half a wavelength above an "
-    "aircraft 8 wavelengths long: 1.4 dB RMS and 2.9 dB at worst within 3 dB of the peak",
+    "aircraft 8 wavelengths long: 1.4 dB RMS and 2.9 dB at worst within 3 dB of the peak; 3x3 "
+    "dipoles with a ground plane no larger than the array: 0.8 dB RMS at 60 degrees",
     (*PO.approximations, "half the radiated power strikes the platform, so its error shows fully"),
 )
 JOINT = Method("method of moments together with the array", 0.0, "same matrix as the array")
@@ -214,6 +221,7 @@ def build_geometry(problem: Problem) -> Geometry:
         "shortest_wavelength_m": short,
         "elements": array.n_elements,
         "spacing_wavelengths_at_top": [round(d / short, 3) for d in array.lattice or ()],
+        "ground_margin_wavelengths": round(_ground_margin(problem, short) / long, 3),
     }
     if radome is not None:
         optical = sum(np.sqrt(x.eps_r) * x.thickness for x in radome.stack.layers)
@@ -235,6 +243,15 @@ def build_geometry(problem: Problem) -> Geometry:
     return Geometry(array, radome, platform, facts)
 
 
+def _ground_margin(p: Problem, short: float) -> float:
+    """How far the ground plane reaches beyond the outer cells, or 0 without one."""
+    a = p.array
+    backed = a.ground if a.element.type == "vivaldi" else a.ground_spacing_m is not None
+    if not backed:
+        return 0.0
+    return 0.25 * short if a.ground_margin_m is None else a.ground_margin_m
+
+
 def _gap(a: Mesh, b: Mesh, lam: float) -> float:
     return round(clearance(a, b) / lam, 4)
 
@@ -242,7 +259,7 @@ def _gap(a: Mesh, b: Mesh, lam: float) -> float:
 def _build_array(problem: Problem, short: float) -> FiniteArray:
     a, e = problem.array, problem.array.element
     middle = wavelength(0.5 * (min(problem.frequencies_hz) + max(problem.frequencies_hz)))
-    margin = 0.25 * short if a.ground_margin_m is None else a.ground_margin_m
+    margin = _ground_margin(problem, short)
     edge = 0.13 * short
     if e.type == "vivaldi":
         element = vivaldi(
@@ -306,8 +323,7 @@ def plan(problem: Problem | dict[str, Any]) -> Plan:
     walls: list[Method | None] = [None]
     if p.radome is not None:
         walls = [LOCAL_WALL_OGIVE if p.radome.shape == "ogive" else LOCAL_WALL, SHEET]
-    backed = p.array.ground if p.array.element.type == "vivaldi" else p.array.ground_spacing_m
-    optics = PO if backed else PO_OPEN
+    optics = PO if geometry.facts["ground_margin_wavelengths"] >= 0.1 else PO_OPEN
     bodies: list[Method | None] = [None] if geometry.platform is None else [optics, JOINT]
     choices = [_assess(p, geometry, w, b) for w, b in itertools.product(walls, bodies)]
     valid = sorted((c for c in choices if not c.objections), key=lambda c: (c.minutes, c.error_db))
