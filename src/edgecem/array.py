@@ -197,6 +197,14 @@ class ArrayBehaviour(ABC):
     def sources(self) -> PointSources:
         """Everything that radiates, with one excitation per port."""
 
+    @abstractmethod
+    def reaction(self, source: PointSources) -> ComplexArray:
+        """Change in S caused by external sources that depend linearly on the ports.
+
+        ``source`` has one excitation per port: what surrounds the antenna when that port
+        receives a unit wave.
+        """
+
     def steering_weights(self, theta: float, phi: float) -> ComplexArray:
         """Uniform weights of unit total power that align the elements toward (theta, phi)."""
         return steering_weights(self.array.positions, self.frequency, theta, phi)
@@ -275,6 +283,16 @@ class ArrayResult(ArrayBehaviour):
     def sources(self) -> PointSources:
         """Surface currents, with one excitation per port."""
         return self.system.sources(self.system.embedded_currents(self.z0))
+
+    def induced(self, source: PointSources) -> ComplexArray:
+        """Currents that nearby sources add to the array with its ports matched to ``z0``."""
+        e, _ = source.fields(self.system.k, self.system.quadrature_points())
+        return self.system.loaded(self.system.solve(self.system.test_field(e)), self.z0)
+
+    def reaction(self, source: PointSources) -> ComplexArray:
+        """Change in S caused by external sources that depend linearly on the ports."""
+        out: ComplexArray = -np.sqrt(self.z0) * (self.system.incidence.T @ self.induced(source))
+        return out
 
     def with_reference(self, z0: float) -> ArrayResult:
         """The same solution seen from feeds of a different impedance."""

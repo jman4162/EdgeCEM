@@ -137,6 +137,10 @@ class RadomeResult(ArrayBehaviour):
         """Array and wall currents together."""
         return self.bare.system.sources(self.currents) + self.wall
 
+    def reaction(self, source: PointSources) -> ComplexArray:
+        """Change in S caused by external sources, ignoring the wall between them."""
+        return self.bare.reaction(source)
+
     def compare(self, theta_deg: ArrayLike, phi_deg: float = 0.0) -> RadomeReport:
         """Scan with and without the radome and report what it changes."""
         return compare(self.bare, self, theta_deg, phi_deg)
@@ -179,8 +183,6 @@ def cover(
     feed = antenna.array.positions
     rays = pts[:, :, None] - feed.T[None]
     rays = rays / np.linalg.norm(rays, axis=1, keepdims=True)
-    tested = system.quadrature_points()
-
     e, h = system.sources(currents).fields(k, pts)
     (j, m), back = wall.respond(e, h, rays)
     grazing = wall.grazing_fraction
@@ -188,8 +190,7 @@ def cover(
     step_j, step_m = j, m
     history = [1.0]
     for _ in range(max_iterations if coupled else 0):
-        e = kernels.dipole_fields(k, ETA0, tested, pts, step_j, step_m)[0]
-        change = system.loaded(system.solve(system.test_field(e)), z0)
+        change = antenna.induced(PointSources(pts, step_j, step_m))
         currents = currents + change
         e, h = system.sources(change).fields(k, pts)
         (j1, m1), back1 = wall.respond(e, h, rays)
