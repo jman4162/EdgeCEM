@@ -290,6 +290,19 @@ def stitch(
     return out
 
 
+def encloses(surface: Mesh, points: ArrayLike) -> NDArray[np.bool_]:
+    """Which points lie inside a closed surface, from the solid angle it fills around them."""
+    out = []
+    for p in np.atleast_2d(np.asarray(points, dtype=float)):
+        a, b, c = np.moveaxis(surface.vertices[surface.triangles] - p, 1, 0)
+        la, lb, lc = (np.linalg.norm(x, axis=1) for x in (a, b, c))
+        top = np.einsum("ij,ij->i", a, np.cross(b, c))
+        dot = [np.einsum("ij,ij->i", x, y) for x, y in ((a, b), (b, c), (c, a))]
+        angle = 2 * np.arctan2(top, la * lb * lc + dot[0] * lc + dot[1] * la + dot[2] * lb)
+        out.append(abs(angle.sum()) > 2 * np.pi)
+    return np.array(out)
+
+
 def clearance(a: Mesh, b: Mesh) -> float:
     """Smallest distance between two surfaces; zero when they touch or cross.
 

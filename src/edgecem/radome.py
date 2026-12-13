@@ -259,8 +259,8 @@ def _check_geometry(antenna: ArrayResult, radome: Radome, notes: list[str]) -> N
         raise ValueError("the radome wall touches or cuts through the antenna")
     if gap < 0.25 * lam:
         notes.append(
-            f"the radome comes within {gap / lam:.2f} wavelengths of the antenna, where the "
-            "field is not locally a plane wave"
+            f"the radome comes within {gap / lam:.2f} wavelengths of the antenna, or of a "
+            "platform solved with it, where the field is not locally a plane wave"
         )
         warnings.warn(notes[-1], AccuracyWarning, stacklevel=3)
 
@@ -402,7 +402,8 @@ class RadomeReport:
     """What a radome does to a scanned array, in one plane at one frequency.
 
     Angles are in degrees. ``insertion_loss`` is the drop in peak realized gain in decibels
-    and so includes the change in match. ``boresight_error`` is the covered beam direction
+    and so includes the change in match; ``loss_at_command`` is the drop in the commanded
+    direction. ``boresight_error`` is the covered beam direction
     minus the bare one. ``sidelobe_*`` are the highest lobes outside the main beam relative
     to its peak. ``depolarization`` is the strongest field within the half-power beam that is
     orthogonal to the bare array's polarization, relative to the beam peak.
@@ -412,6 +413,7 @@ class RadomeReport:
     phi: float
     theta: FloatArray
     insertion_loss: FloatArray
+    loss_at_command: FloatArray
     boresight_error: FloatArray
     sidelobe_bare: FloatArray
     sidelobe_covered: FloatArray
@@ -424,6 +426,7 @@ class RadomeReport:
         columns: Sequence[tuple[str, FloatArray]] = (
             ("theta_deg", self.theta),
             ("insertion_loss_db", self.insertion_loss),
+            ("loss_at_command_db", self.loss_at_command),
             ("boresight_error_deg", self.boresight_error),
             ("sidelobe_bare_db", self.sidelobe_bare),
             ("sidelobe_covered_db", self.sidelobe_covered),
@@ -460,6 +463,7 @@ def compare(
         rows.append(
             [
                 float(db10(peak_b / peak_c)),
+                float(db10(np.interp(th, cut, gb) / np.interp(th, cut, gc))),
                 np.degrees(angle_c - angle_b),
                 _sidelobe(cut, gb, angle_b, peak_b),
                 _sidelobe(cut, gc, angle_c, peak_c),

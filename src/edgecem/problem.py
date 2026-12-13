@@ -29,7 +29,8 @@ class ElementSpec:
     __pydantic_config__: ClassVar[dict[str, str]] = _STRICT
     type: Literal["dipole", "vivaldi"] = _about(
         "dipole: x-directed strip dipole. vivaldi: all-metal tapered slot along z, E-plane x, "
-        "electrically connected to its x neighbours."
+        "electrically connected to its x neighbours. There are no others: patches and anything "
+        "else printed on a dielectric are not supported."
     )
     length_m: float | None = _about(
         "dipole: tip to tip. vivaldi: height along z. Default 0.46 wavelengths at mid-band "
@@ -54,7 +55,11 @@ class ArraySpec:
     ny: int
     dx_m: float
     dy_m: float
-    z0_ohm: float = _about("Feed reference impedance.", default=50.0)
+    z0_ohm: float = _about(
+        "Feed reference impedance. Half-wave dipoles a quarter wave above ground suit about 70, "
+        "the default vivaldi 100 to 150.",
+        default=50.0,
+    )
     ground_spacing_m: float | None = _about(
         "dipole: distance to a finite ground plane below the array; omit for none. "
         "vivaldi: ignored, because the element stands on its ground.",
@@ -99,8 +104,9 @@ class PlatformSpec:
     __pydantic_config__: ClassVar[dict[str, str]] = _STRICT
     shape: Literal["plate", "box", "cylinder", "sphere", "file"]
     center_m: tuple[float, float, float] = _about(
-        "Position of the shape's centre relative to the array origin. For a file, the offset "
-        "added to its coordinates.",
+        "Position of the shape's centre relative to the array origin, which is at the centre of "
+        "the dipole layer or of the vivaldi bases. For a file, the offset added to its coordinates. "
+        "The plan reports array_bounds_m and platform_bounds_m to check the placement.",
         default=(0.0, 0.0, 0.0),
     )
     size_m: tuple[float, float, float] | None = _about(
@@ -137,8 +143,8 @@ class Problem:
     platform: PlatformSpec | None = None
     scan: ScanSpec = field(default_factory=ScanSpec)
     accuracy_db: float = _about(
-        "Largest acceptable expected error of the main-beam gain in decibels. Smaller values "
-        "force full-wave methods or a refusal.",
+        "Largest acceptable expected error of the main-beam gain in decibels. The fastest split "
+        "within it is chosen, so ask for less to get full-wave methods or a refusal.",
         default=1.5,
     )
     memory_limit_gb: float | None = _about("Default: half of the installed memory.", default=None)

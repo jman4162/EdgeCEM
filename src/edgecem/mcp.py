@@ -218,6 +218,8 @@ async def _guard(work: Any) -> dict[str, Any]:
     """Run in a worker thread and turn errors into a message the agent can act on."""
     try:
         result: dict[str, Any] = await anyio.to_thread.run_sync(work)
+    except FileNotFoundError as error:
+        return {"status": "failed", "error": f"file not found: {error}"}
     except (ValueError, TypeError, MemoryError, RuntimeError, OSError, ImportError) as error:
         return {"status": "failed", "error": str(error)}
     return result

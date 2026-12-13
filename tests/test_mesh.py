@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from edgecem.mesh import Mesh, clearance, merge
+from edgecem.mesh import Mesh, clearance, encloses, merge
 from edgecem.primitives import (
     box,
     cylinder,
@@ -139,3 +139,10 @@ def test_clearance_between_surfaces():
     assert clearance(panel, panel.translate((1.0, 0, 0))) == pytest.approx(0, abs=1e-12)
     beside = panel.rotate("y", 90).translate((0.03, 0, 0.52))
     assert clearance(panel, beside) == pytest.approx(0.02)
+
+
+def test_encloses():
+    body = box(2, 1, 1, 0.3).translate((0, 0, 3))
+    points = [(0, 0, 3), (0.9, 0.4, 3.4), (1.1, 0, 3), (0, 0, 0)]
+    np.testing.assert_array_equal(encloses(body, points), [True, True, False, False])
+    np.testing.assert_array_equal(encloses(body.flipped(), points), [True, True, False, False])

@@ -127,3 +127,23 @@ def test_apab_entry_point_resolves_and_exports(tmp_path):
     assert any(f.endswith(".s4p") for f in out["files"])
     with pytest.raises(KeyError, match="no run"):
         adapter.export_results("nope", str(tmp_path))
+
+
+def test_coarse_cad_platforms_are_remeshed(tmp_path):
+    """gmsh overshoots its target; the planner refines until the mesh suits the solver."""
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize(interruptible=False)
+    gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.model.occ.addCylinder(-60, 0, 0, 120, 0, 0, 22)
+    gmsh.model.occ.synchronize()
+    gmsh.write(str(tmp_path / "body.step"))
+    gmsh.finalize()
+    ask = SMALL | {
+        "platform": {"shape": "file", "path": "body.step", "center_m": [0, 0, -0.045]},
+        "accuracy_db": 0.5,
+    }
+    reply = call(create_server(tmp_path), "edgecem_run", problem=ask)
+    assert reply["status"] == "ok"
+    assert not any("coarse" in w for w in reply["results"][0]["warnings"])
+    low, high = reply["plan"]["geometry"]["platform_bounds_m"]
+    assert (low[0], high[0]) == (-0.06, 0.06)

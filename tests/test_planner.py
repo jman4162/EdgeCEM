@@ -74,15 +74,80 @@ def test_platform_too_large_for_mom_is_refused_when_accuracy_demands_it():
     assert solvers(plan({**ask, "accuracy_db": 1.5}))["platform"] is PO
 
 
-def test_touching_platform_must_be_solved_jointly():
-    plate = {
-        "shape": "plate",
-        "size_m": [4 * L, 4 * L, 0],
-        "center_m": [0, 0, -0.25 * L],
+@pytest.mark.parametrize(
+    ("platform", "reason"),
+    [
+        ({"shape": "plate", "size_m": [4 * L, 4 * L, 0], "center_m": [0, 0, -0.25 * L]}, "touches"),
+        (
+            {"shape": "box", "size_m": [0.2 * L, 4 * L, L], "center_m": [0.25 * L, 0, 0]},
+            "cuts through",
+        ),
+        ({"shape": "box", "size_m": [4 * L, 4 * L, 4 * L]}, "inside the closed platform"),
+    ],
+    ids=["touching", "crossing", "enclosing"],
+)
+def test_impossible_mountings_are_refused_with_the_cure(platform, reason):
+    """Crossing metal would be solved as if unconnected, with every later check passing."""
+    p = plan(problem(platform=platform, accuracy_db=3.0))
+    assert not p.feasible
+    assert reason in objections(p)
+
+
+def test_gain_settles_as_a_plate_closes_on_the_ground_plane():
+    """The advice to leave a 0.01 wavelength gap for a ground plane lying on a skin."""
+    gain = []
+    for gap in (0.02, 0.01, 0.003):
+        plate = {
+            "shape": "plate",
+            "size_m": [3 * L, 3 * L, 0],
+            "center_m": [0, 0, -(0.25 + gap) * L],
+        }
+        out = run(problem(platform=plate, scan={"theta_deg": [0, 30], "phi_deg": [0]}))
+        assert out.status == "ok"
+        gain.append(out.results[0].scan([0, 30]).realized_gain)
+    assert np.abs(gain[1] - gain[2]).max() < 0.1
+
+
+def test_effects_isolate_one_part_each():
+    """Both methods for the platform report the radome with the platform there, and back."""
+    ask = problem(
+        radome=dome(THICK), platform=FUSELAGE | {"center_m": [0, 0, -2.5 * L]}, accuracy_db=1.5
+    )
+    fast, full = run(ask).summary, run({**ask, "accuracy_db": 0.8}).summary
+    assert fast["plan"]["chosen"]["solvers"] != full["plan"]["chosen"]["solvers"]
+    for effect, key in (
+        ("radome_effect", "insertion_loss_db"),
+        ("platform_effect", "gain_change_db"),
+    ):
+        a, b = (
+            [row[key] for plane in s["results"][0][effect] for row in plane["scan"]]
+            for s in (fast, full)
+        )
+        np.testing.assert_allclose(a, b, atol=0.3)
+    alone = run(problem(radome=dome(THICK))).summary["results"][0]
+    with_both, without = (
+        s["scans"][0]["scan"][1]["realized_gain_dbi"] for s in (fast["results"][0], alone)
+    )
+    change = fast["results"][0]["platform_effect"][0]["scan"][1]["gain_change_db"]
+    assert with_both - without == pytest.approx(change, abs=1e-9)
+    assert "platform_effect" not in alone
+    assert set(fast["definitions"]) >= {"radome_effect", "platform_effect", "insertion_loss_db"}
+
+
+def test_pointing_caveat_and_blind_angles_reach_the_warnings():
+    ogive = {
+        "shape": "ogive",
+        "radius_m": 2.2 * L,
+        "length_m": 4 * L,
+        "layers": THICK,
+        "offset_z_m": -0.5 * L,
     }
-    p = plan(problem(platform=plate))
-    assert solvers(p)["platform"] is JOINT
-    assert "touches the array" in objections(p)
+    said = " ".join(run(problem(radome=ogive)).summary["results"][0]["warnings"])
+    assert "pointing budget" in said
+    bad = problem(scan={"theta_deg": [0], "phi_deg": [0]})
+    bad["array"]["z0_ohm"] = 3.0
+    said = " ".join(run(bad).summary["results"][0]["warnings"])
+    assert "more than half of the power is reflected at theta 0" in said
 
 
 def test_small_platform_is_not_given_to_physical_optics():
@@ -127,7 +192,7 @@ def test_wall_decides_the_radome_model():
 def test_ogive_carries_its_own_larger_error_and_a_pointing_caveat():
     ogive = {
         "shape": "ogive",
-        "radius_m": 2 * L,
+        "radius_m": 2.2 * L,
         "length_m": 4 * L,
         "layers": THICK,
         "offset_z_m": -0.5 * L,
@@ -147,6 +212,9 @@ def test_grating_lobes_and_deep_scan_are_flagged():
     assert "grating lobe" in notes
     assert "beyond 60 degrees" in notes
     assert plan(problem(scan={"theta_deg": [0, 30], "phi_deg": [0, 90]})).notes == ()
+    open_array = problem()
+    del open_array["array"]["ground_spacing_m"]
+    assert "no ground plane" in " ".join(plan(open_array).notes)
 
 
 def test_estimated_unknowns_are_the_ones_solved():
@@ -235,3 +303,20 @@ def test_bad_problems_name_the_field(change, message):
 def test_problem_round_trips_through_json():
     p = Problem.from_dict(problem(radome=dome(THICK), platform=FUSELAGE))
     assert Problem.from_dict(json.loads(json.dumps(p.to_dict()))) == p
+
+
+def test_gaps_are_measured_from_the_face_of_a_thick_wall():
+    """From its middle surface this wall clears the body by 0.05; its face cuts into it."""
+    thick = [{"thickness_m": 0.2 * L, "eps_r": 4.0}]
+    body = {
+        "shape": "cylinder",
+        "radius_m": L,
+        "length_m": 4 * L,
+        "center_m": [0, 0, -1.35 * L],
+    }
+    p = plan(
+        problem(radome=dome(thick) | {"radius_m": 1.8 * L, "offset_z_m": -0.3 * L}, platform=body)
+    )
+    assert not p.feasible
+    assert p.geometry.facts["radome_to_platform_wavelengths"] == 0
+    assert "the radome touches or cuts through the platform" in objections(p)

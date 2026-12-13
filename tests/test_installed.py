@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -7,7 +8,7 @@ from edgecem.array import FiniteArray
 from edgecem.constants import C0, ETA0
 from edgecem.installed import install, solve_installed
 from edgecem.layers import Layer, LayerStack
-from edgecem.mesh import merge
+from edgecem.mesh import clearance, merge
 from edgecem.po import solve_po
 from edgecem.primitives import (
     box,
@@ -18,9 +19,10 @@ from edgecem.primitives import (
     strip_dipole,
     strip_monopole,
 )
-from edgecem.radome import Radome, cover
+from edgecem.radome import Radome, cover, cover_thin
 from edgecem.results import AccuracyWarning
 from edgecem.sources import PlaneWave
+from two_sheets import TwoSheets, solve_with_two_sheets
 
 F = C0  # one-metre wavelength
 K = 2 * np.pi
@@ -138,3 +140,31 @@ def test_origins_are_required_for_antenna_sources():
         solve_po(plate(1, 1, 0.2), F, bare.sources())
     with pytest.raises(ValueError, match="one origin"):
         solve_po(plate(1, 1, 0.2), F, bare.sources(), np.zeros((3, 3)))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "wall",
+    [LayerStack([Layer(0.02, 3.5)]), TwoSheets(4.0, 0.03, 0.21)],
+    ids=["thin", "sandwich"],
+)
+def test_radome_may_sit_close_to_a_jointly_solved_platform(wall):
+    """Supports the planner's 0.03 wavelength limit between a wall's face and the platform."""
+    ground = plate(1.5, 1.5, 0.13).translate((0, 0, -0.25))
+    array = FiniteArray.rectangular(strip_dipole(0.46, 0.02, 8), 2, 2, 0.5, 0.5, [ground])
+    body = cylinder(1.0, 4.0, 0.14).rotate("y", 90).translate((0, 0, -1.3))
+    half = wall.thickness / 2
+    radome = Radome.dome(wall, 1.7, 0.13).translate((0, 0, -0.27 + half))
+    assert clearance(radome.mesh, body) - half == pytest.approx(0.03, abs=0.01)
+    both = replace(array, mesh=merge(array.mesh, body))
+    solve = solve_with_two_sheets if isinstance(wall, TwoSheets) else cover_thin
+    exact = solve(both, radome, C0, 70.0)
+    with pytest.warns(AccuracyWarning, match="platform solved with it"):
+        model = cover(solve_installed(array, body, C0, 70.0), radome)
+    theta, phi = (x.ravel() for x in np.radians(np.mgrid[0:91:3.0, 0:360:15.0]))
+    e, m = exact.embedded_field(theta, phi), model.embedded_field(theta, phi)
+    for scan in (0, 30, 60):
+        a = exact.steering_weights(np.radians(scan), 0.0)
+        g, h = (np.sum(np.abs(x @ a) ** 2, axis=1) for x in (e, m))
+        main = g > 0.5 * g.max()
+        assert np.sqrt(np.mean((10 * np.log10(h[main] / g[main])) ** 2)) < 0.25

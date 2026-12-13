@@ -16,19 +16,19 @@ import itertools
 import json
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from edgecem.array import ArrayBehaviour, ArrayResult, FiniteArray
+from edgecem.array import ArrayBehaviour, ArrayResult, FiniteArray, ScanReport
 from edgecem.cad import load_mesh
 from edgecem.constants import wavelength
 from edgecem.installed import InstalledResult, install
 from edgecem.interop.touchstone import write_touchstone
 from edgecem.layers import Layer, LayerStack
-from edgecem.mesh import Mesh, clearance, merge
+from edgecem.mesh import Mesh, clearance, encloses, merge
 from edgecem.mom import estimate_memory, physical_memory
 from edgecem.primitives import box, cylinder, plate, sphere, strip_dipole, vivaldi
 from edgecem.problem import PlatformSpec, Problem, RadomeSpec
@@ -60,6 +60,7 @@ MOM = Method(
     "method of moments",
     0.2,
     "sphere series 0.01 to 0.1 dB, NEC2 arrays 0.2 dB, Bempp-cl currents 0.1%",
+    ("strip dipole impedance differs from NEC2 by up to 10%; the Vivaldi feed is unchecked",),
 )
 SHEET = Method(
     "radome as impedance sheet inside the method of moments",
@@ -216,6 +217,10 @@ def build_geometry(problem: Problem) -> Geometry:
     platform = None
     if problem.platform is not None:
         platform = _build_platform(problem.platform, 0.14 * short)
+        target = 0.14 * short
+        while platform.max_edge > 0.2 * short and target > 0.08 * short:
+            target *= 0.85  # gmsh overshoots on some edges
+            platform = _build_platform(problem.platform, target)
     facts: dict[str, Any] = {
         "longest_wavelength_m": long,
         "shortest_wavelength_m": short,
@@ -225,7 +230,9 @@ def build_geometry(problem: Problem) -> Geometry:
     }
     if radome is not None:
         optical = sum(np.sqrt(x.eps_r) * x.thickness for x in radome.stack.layers)
-        facts["radome_gap_wavelengths"] = _gap(array.mesh, radome.mesh, long)
+        # from the face of the wall, not the middle surface that carries the mesh
+        half = radome.stack.thickness / 2
+        facts["radome_gap_wavelengths"] = _gap(array.mesh, radome.mesh, long, half)
         facts["radome_optical_thickness_wavelengths"] = round(float(optical / short), 4)
         facts["radome_thin_sheet_error"] = round(
             max(thin_sheet_error(radome.stack, f) for f in problem.frequencies_hz), 3
@@ -238,8 +245,16 @@ def build_geometry(problem: Problem) -> Geometry:
         away = platform.vertices - centre
         polar = np.arctan2(np.hypot(away[:, 0], away[:, 1]), away[:, 2])
         facts["platform_angle_from_beam_deg"] = round(float(np.degrees(polar.min())), 1)
+        facts["array_bounds_m"] = _bounds(array.mesh)
+        facts["platform_bounds_m"] = _bounds(platform)
+        inner = [*array.mesh.port_positions, array.mesh.vertices[-1]]
         if radome is not None:
-            facts["radome_to_platform_wavelengths"] = _gap(radome.mesh, platform, long)
+            inner.append(radome.mesh.vertices[0])
+        facts["inside_platform"] = platform.is_closed and bool(encloses(platform, inner).any())
+        if radome is not None:
+            facts["radome_to_platform_wavelengths"] = _gap(
+                radome.mesh, platform, long, radome.stack.thickness / 2
+            )
     return Geometry(array, radome, platform, facts)
 
 
@@ -252,8 +267,14 @@ def _ground_margin(p: Problem, short: float) -> float:
     return 0.25 * short if a.ground_margin_m is None else a.ground_margin_m
 
 
-def _gap(a: Mesh, b: Mesh, lam: float) -> float:
-    return round(clearance(a, b) / lam, 4)
+def _bounds(m: Mesh) -> list[list[float]]:
+    """Lowest and highest corner in metres."""
+    ends = (m.vertices.min(axis=0), m.vertices.max(axis=0))
+    return [[round(float(x), 5) for x in end] for end in ends]
+
+
+def _gap(a: Mesh, b: Mesh, lam: float, less: float = 0.0) -> float:
+    return round(max(clearance(a, b) - less, 0.0) / lam, 4)
 
 
 def _build_array(problem: Problem, short: float) -> FiniteArray:
@@ -334,6 +355,8 @@ def plan(problem: Problem | dict[str, Any]) -> Plan:
             continue
         if not c.objections and chosen is not None:
             more = f"also valid, but slower ({c.minutes:.2g} min against {chosen.minutes:.2g})"
+            if c.error_db < chosen.error_db:
+                more += f"; set accuracy_db to {c.error_db:g} to get this more accurate one"
             c = Choice(c.solvers, c.unknowns, c.memory_gb, c.minutes, c.precision, (more,))
         rejected.append(c)
     return Plan(p, chosen, tuple(rejected), _notes(p, geometry), geometry)
@@ -358,9 +381,11 @@ def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -
         if f["radome_gap_wavelengths"] == 0:
             against.append("the radome touches the array")
     if wall is not None and wall is not SHEET and p.radome is not None:
-        _check_local_wall(p.radome, f, body, against)
+        _check_local_wall(p.radome, f, against)
     if body in (PO, PO_OPEN):
         _check_po(f, against)
+    if body is not None:
+        _check_mounting(f, against)
 
     unknowns = sum(build_rwg(m).n for m in matrix)
     precision = "double"
@@ -382,30 +407,40 @@ def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -
     return Choice(solvers, unknowns, memory, minutes, precision, tuple(against))
 
 
-def _check_local_wall(
-    r: RadomeSpec, f: dict[str, Any], body: Method | None, against: list[str]
-) -> None:
+def _check_local_wall(r: RadomeSpec, f: dict[str, Any], against: list[str]) -> None:
     if f["radome_gap_wavelengths"] < 0.5:
         against.append(
             f"the radome is {f['radome_gap_wavelengths']} wavelengths from the array; the "
-            "locally flat wall model was checked down to 0.5"
+            "locally flat wall model was checked down to 0.5. A larger radome, a different "
+            "offset_z_m or a smaller ground_margin_m would open the gap"
         )
     radius = (r.radius_m or np.inf) / f["longest_wavelength_m"]
     if radius < 1.5:
         against.append(
             f"the radome's radius is {radius:.2f} wavelengths; the model was checked down to 1.5"
         )
-    if body is JOINT and f["radome_to_platform_wavelengths"] < 0.25:
+
+
+def _check_mounting(f: dict[str, Any], against: list[str]) -> None:
+    if f["inside_platform"]:
         against.append(
-            "the radome comes within a quarter wavelength of the platform, which the locally "
-            "flat wall model cannot handle when both interact"
+            "the array or radome is inside the closed platform; compare array_bounds_m with "
+            "platform_bounds_m and change platform.center_m"
+        )
+    elif f["platform_gap_wavelengths"] == 0:
+        against.append(
+            "the platform touches or cuts through the array. Their meshes share no edges, so a "
+            "joint there would not conduct; leave a gap, which can be as small as 0.01 "
+            "wavelengths for a ground plane lying on a skin"
+        )
+    if f.get("radome_to_platform_wavelengths", 1.0) < 0.03:
+        against.append(
+            "the radome touches or cuts through the platform; leave a gap of 0.03 wavelengths"
         )
 
 
 def _check_po(f: dict[str, Any], against: list[str]) -> None:
-    if f["platform_gap_wavelengths"] == 0:
-        against.append("the platform touches the array, so current flows between them")
-    elif f["platform_gap_wavelengths"] < 0.5:
+    if 0 < f["platform_gap_wavelengths"] < 0.5:
         against.append(
             f"the platform is {f['platform_gap_wavelengths']} wavelengths from the array; "
             "one-way physical optics was checked down to 0.5"
@@ -444,7 +479,7 @@ def _minutes(
         fields += 6 * (6 * triangles * n + n * n)
     if body in (PO, PO_OPEN) and g.platform is not None:
         n = 3 * g.platform.n_triangles
-        fields += 3 * radiators * n * 2
+        fields += 3 * radiators * n * (2 if wall is None else 4)  # with and without the wall
         seconds += 2e-10 * ports * n * g.platform.n_triangles
         radiators += n
     planes = len(p.scan.phi_deg)
@@ -466,6 +501,12 @@ def _notes(p: Problem, g: Geometry) -> tuple[str, ...]:
         notes.append(
             f"the lattice lets {lobes} grating lobe(s) into real space within this scan range "
             f"at {top / 1e9:g} GHz"
+        )
+    a = p.array
+    if a.element.type == "dipole" and a.ground_spacing_m is None:
+        notes.append(
+            "the dipoles have no ground plane, so they radiate up and down alike; set "
+            "array.ground_spacing_m to add one"
         )
     if widest > 60:
         notes.append(
@@ -509,15 +550,16 @@ def run(
         say(f"solving {f / 1e9:g} GHz with {work.choice.unknowns} unknowns")
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always", AccuracyWarning)
-            bare, full = _solve(work, f)
-        results.append(full)
-        rows.append(_describe(work, bare, full, sorted({str(w.message) for w in caught})))
+            solved = _solve(work, f)
+        results.append(solved.full)
+        rows.append(_describe(work, solved, sorted({str(w.message) for w in caught})))
     failed = [f"{r['frequency_hz'] / 1e9:g} GHz: {c}" for r in rows for c in r["failed_checks"]]
     summary = {
         "status": "suspect" if failed else "ok",
         "failed_checks": failed,
         "plan": work.to_dict(),
         "results": rows,
+        "definitions": DEFINITIONS,
     }
     outcome = Outcome(work, tuple(results), summary)
     if out_dir is not None:
@@ -525,36 +567,58 @@ def run(
     return outcome
 
 
-def _solve(work: Plan, frequency: float) -> tuple[ArrayResult, ArrayBehaviour]:
-    """The array without its radome, and the complete problem."""
+DEFINITIONS = {
+    "realized_gain_dbi": "gain in the commanded direction, mismatch included",
+    "peak_realized_gain_dbi": "highest gain within 45 degrees of the command, at beam_theta_deg",
+    "accepted_fraction": "share of the incident power not reflected into the ports",
+    "blind": "less than half of the incident power is accepted",
+    "insertion_loss_db": "drop in peak realized gain caused by the radome, wherever the two peaks "
+    "are; includes the change in match",
+    "loss_at_command_db": "drop in realized gain in the commanded direction",
+    "boresight_error_deg": "beam peak with the radome minus beam peak without it",
+    "radome_effect": "with against without the radome; any platform is present in both",
+    "platform_effect": "with against without the platform; any radome is present in both",
+}
+
+
+@dataclass(frozen=True)
+class _Solved:
+    """The complete problem, and the same with one part left out."""
+
+    full: ArrayBehaviour
+    without_radome: ArrayBehaviour | None
+    without_platform: ArrayBehaviour | None
+
+
+def _solve(work: Plan, frequency: float) -> _Solved:
     assert work.choice is not None
     p, g = work.problem, work.geometry
     wall, body = work.choice.solvers.get("radome"), work.choice.solvers.get("platform")
     z0, options = p.array.z0_ohm, {"precision": work.choice.precision}
-    array = g.array
-    if body is JOINT:
-        assert g.platform is not None
-        array = FiniteArray(
-            merge(array.mesh, g.platform), array.positions, array.cell_area, array.lattice
-        )
-    bare = array.solve(frequency, z0, **options)
-    full: ArrayBehaviour = bare
-    if wall is not None:
+
+    def covered(array: FiniteArray, bare: ArrayResult) -> ArrayBehaviour:
+        if wall is None:
+            return bare
         assert g.radome is not None
         if wall is SHEET:
-            full = cover_thin(array, g.radome, frequency, z0, **options)
-        else:
-            full = cover(bare, g.radome)
-    if body in (PO, PO_OPEN):
-        assert g.platform is not None
-        full = install(full, g.platform)
-    return bare, full
+            return cover_thin(array, g.radome, frequency, z0, **options)
+        return cover(bare, g.radome)
+
+    alone = g.array.solve(frequency, z0, **options)
+    plain = covered(g.array, alone)
+    if body is None:
+        return _Solved(plain, None if wall is None else alone, None)
+    assert g.platform is not None
+    if body is JOINT:
+        both = replace(g.array, mesh=merge(g.array.mesh, g.platform))
+        bare = both.solve(frequency, z0, **options)
+        return _Solved(covered(both, bare), None if wall is None else bare, plain)
+    full = install(plain, g.platform)
+    return _Solved(full, None if wall is None else install(alone, g.platform), plain)
 
 
-def _describe(
-    work: Plan, bare: ArrayResult, full: ArrayBehaviour, caught: list[str]
-) -> dict[str, Any]:
-    p = work.problem
+def _describe(work: Plan, solved: _Solved, caught: list[str]) -> dict[str, Any]:
+    p, full = work.problem, solved.full
     balance = full.power_balance()
     failed = []
     lossless = p.radome is None or all(x.loss_tangent == 0 for x in p.radome.layers)
@@ -583,20 +647,49 @@ def _describe(
             f"the platform would change S by up to {details['platform_reaction']:.2f}, which "
             "one-way physical optics leaves out; lower accuracy_db to force the full method"
         )
+    scans = [full.scan(p.scan.theta_deg, ph) for ph in p.scan.phi_deg]
+    caught = list(caught)
+    for scan in scans:
+        if scan.blind.any():
+            angles = ", ".join(f"{t:g}" for t in scan.theta[scan.blind])
+            caught.append(
+                f"more than half of the power is reflected at theta {angles} in the phi "
+                f"{scan.phi:g} plane"
+            )
     row: dict[str, Any] = {
         "frequency_hz": full.frequency,
         "failed_checks": failed,
         "warnings": caught,
         "power_balance": [float(balance.min()), float(balance.max())],
-        "scans": [full.scan(p.scan.theta_deg, ph).to_dict() for ph in p.scan.phi_deg],
+        "scans": [scan.to_dict() for scan in scans],
         "diagnostics": full.diagnostics.to_dict(),
     }
-    if p.radome is not None:
-        with_wall = full.antenna if isinstance(full, InstalledResult) else full
+    if solved.without_radome is not None:
         row["radome_effect"] = [
-            compare(bare, with_wall, p.scan.theta_deg, ph).to_dict() for ph in p.scan.phi_deg
+            compare(solved.without_radome, full, p.scan.theta_deg, ph).to_dict()
+            for ph in p.scan.phi_deg
         ]
+        assert work.choice is not None
+        if work.choice.solvers["radome"].pointing:
+            caught.append(f"pointing: {work.choice.solvers['radome'].pointing}")
+    if solved.without_platform is not None:
+        before = [solved.without_platform.scan(p.scan.theta_deg, ph) for ph in p.scan.phi_deg]
+        row["platform_effect"] = [_difference(a, b) for a, b in zip(before, scans, strict=True)]
     return row
+
+
+def _difference(before: ScanReport, after: ScanReport) -> dict[str, Any]:
+    columns = {
+        "gain_change_db": after.realized_gain - before.realized_gain,
+        "peak_gain_change_db": after.peak_realized_gain - before.peak_realized_gain,
+        "beam_shift_deg": after.beam_theta - before.beam_theta,
+    }
+    rows: list[dict[str, float | None]] = []
+    for i, t in enumerate(after.theta):
+        row: dict[str, float | None] = {"theta_deg": float(t)}
+        row |= {k: float(v[i]) if np.isfinite(v[i]) else None for k, v in columns.items()}
+        rows.append(row)
+    return {"phi_deg": after.phi, "scan": rows}
 
 
 def _inner(result: ArrayBehaviour) -> ArrayBehaviour:

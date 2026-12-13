@@ -9,7 +9,7 @@ that make a claim below false matter most.
 ```bash
 git clone https://github.com/jman4162/EdgeCEM && cd EdgeCEM
 uv sync --all-extras --group dev
-uv run pytest                               # every check, about four minutes
+uv run pytest                               # every check, about five and a half minutes
 uv run python scripts/validation_report.py  # recomputes every number in docs/validation.md
 ```
 
@@ -26,7 +26,7 @@ second environment; instructions are at the top of `scripts/crosscheck_bempp.py`
 | 4 | The state search on a RIS never does worse than the ideal phase ramp, and often does better | Same solver, 26 cases, 0 to 10.7 dB | `src/edgecem/ris.py`, `tests/test_ris.py` |
 | 5 | The two-way radome model is within 0.5 dB on domes and 0.8 dB on ogives | Exact shell series; thin sheet in the MoM matrix | `src/edgecem/radome.py`, `src/edgecem/verify/shell.py`, `tests/test_radome.py` |
 | 6 | PO for installed arrays is within 0.7 dB in the main beam, 1.5 dB without a ground plane | EdgeCEM's own full MoM on an aircraft shape | `src/edgecem/po.py`, `src/edgecem/installed.py`, `tests/test_aircraft.py` |
-| 7 | The planner picks a valid solver for each part, states a fair error, and refuses otherwise | Rule tests and checks after each run | `src/edgecem/planner.py`, `tests/test_planner.py` |
+| 7 | The planner picks a valid solver for each part, states a fair error, and refuses otherwise | Rule tests and checks after each run | `src/edgecem/planner.py`, `tests/test_planner.py`, `tests/test_installed.py` |
 | 8 | An agent can use it safely through MCP | Client-server test over standard input and output; APAB's agent loop with a scripted model; file access limited to a workspace | `src/edgecem/mcp.py`, `src/edgecem/interop/apab.py`, `tests/test_agent.py`, `tests/test_apab.py` |
 | 9 | Exports mean what their readers expect | Tests against the installed consumer packages | `src/edgecem/interop/touchstone.py`, `tests/test_interop.py` |
 
@@ -63,7 +63,10 @@ Set before the code was written, and not changed since:
 8. **Errors add linearly in the planner.** That is pessimistic for independent errors. It could be
    optimistic if a radome near a platform makes both models fail together. One combined case was
    checked: 0.31 dB RMS in the main beam.
-9. **Agent safety.** Try to read or write outside the workspace, exhaust memory, or get a
+9. **Agent safety.** A fresh language-model agent was given six plain requests and only the tools.
+   It refused a 0.1 degree pointing table and a printed patch, as it should. It also found an
+   array placed inside a fuselage planned as feasible, and a radome effect that left out the
+   aircraft. Both are fixed and tested in `tests/test_planner.py`, and there may be more. Try to read or write outside the workspace, exhaust memory, or get a
    confident answer to a malformed or unphysical problem.
 
 ## Not evidence

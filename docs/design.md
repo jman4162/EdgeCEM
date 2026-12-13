@@ -8,7 +8,7 @@
 | Radome | Locally flat layered wall, iterated with the array | Two-way with the array |
 | Radome, electrically thin | Impedance sheet in the array's matrix | Full |
 | Platform, large | Physical optics (PO) | One-way: the platform sees the array and radome |
-| Platform, small or touching | The array's matrix | Full |
+| Platform, small or close | The array's matrix | Full |
 
 Phased arrays, reconfigurable surfaces and finite metasurfaces are the same MoM problem with
 different things connected to the ports. One factorization per frequency gives the port matrix
@@ -67,19 +67,27 @@ computed afterwards and reported as `platform_reaction`, because the S-parameter
 ## Planner rules
 
 `edgecem.planner` lists every combination of radome and platform solver and applies these rules.
-Distances are in wavelengths at the lowest frequency.
+Distances are in wavelengths at the lowest frequency, and from the face of a radome wall.
 
 | Solver | Error it states | Refused when |
 |---|---|---|
 | MoM | 0.2 dB | memory or time limit exceeded |
 | Thin-sheet radome | 0.3 dB | the sheet's transmission is off by more than 0.07 below 60° incidence, or it touches the array |
-| Locally flat radome | 0.5 dB, ogive 0.8 dB | closer than 0.5 to the array, radius below 1.5, or within 0.25 of a platform solved by MoM |
+| Locally flat radome | 0.5 dB, ogive 0.8 dB | closer than 0.5 to the array, or radius below 1.5 |
 | PO platform | 0.7 dB; 1.5 dB unless a ground plane reaches 0.1 beyond the outer cells | closer than 0.5 to the array, smaller than 3 by 1.5, or within 75° of the array's forward axis |
+
+Whatever the solver, a mounting is refused when the array or radome is inside a closed platform,
+when the platform touches or cuts through the array, or when the radome's face is within 0.03 of
+the platform. Separately built meshes share no edges, so metal that crosses would be solved as if it
+were not connected, and the checks after the run would still pass.
 
 Errors add up, which is pessimistic. A combination is valid when the sum is within `accuracy_db`
 and it fits the limits; the fastest valid one runs. The rest are returned with the reason against
 each. The stated errors are for gain in the main beam. Sidelobes, shadow regions and pointing
 are worse.
+
+`radome_effect` and `platform_effect` in the results compare the complete problem with the same
+problem less that one part.
 
 After a run the planner checks power balance, convergence, the radome's reciprocity, the share of
 grazing incidence and the platform's reaction. Any failure makes the status `suspect`.
