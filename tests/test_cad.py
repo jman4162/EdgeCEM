@@ -37,8 +37,11 @@ def test_import_gives_a_closed_surface_in_metres(files, kind, unit):
     assert m.is_closed
     assert m.n_components == 1
     assert m.areas.sum() == pytest.approx(AREA, rel=0.01)
-    np.testing.assert_allclose(np.ptp(m.vertices, axis=0), [2, 1, 0.8], atol=2e-3)
-    # 60 mm facets on a 300 mm sphere cut 1.5 mm off it, which an STL file cannot recover
+    np.testing.assert_allclose(np.ptp(m.vertices, axis=0)[:2], [2, 1], atol=1e-6)
+    # An STL file has no sphere, only facets, and new 100 mm triangles on them can miss the top.
+    # A triangle with that edge, its corners on a 300 mm sphere, lies e^2 / 6R = 5.6 mm inside.
+    lost = 0.8 - np.ptp(m.vertices[:, 2])
+    assert -1e-6 < lost < (0.1**2 / (6 * 0.3) if kind == "stl" else 2e-3)
     assert m.max_edge < 0.16
     volume = np.einsum("ij,ij->i", m.centroids, m.normals) @ m.areas / 3
     assert volume == pytest.approx(1 + 2 / 3 * np.pi * 0.027, rel=0.02)  # normals point out

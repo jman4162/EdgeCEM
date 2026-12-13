@@ -27,7 +27,7 @@ second environment; instructions are at the top of `scripts/crosscheck_bempp.py`
 | 5 | The two-way radome model is within 0.5 dB on domes and 0.8 dB on ogives | Exact shell series; thin sheet in the MoM matrix | `src/edgecem/radome.py`, `src/edgecem/verify/shell.py`, `tests/test_radome.py` |
 | 6 | PO for installed arrays is within 0.7 dB in the main beam, 1.5 dB without a ground plane | EdgeCEM's own full MoM on an aircraft shape | `src/edgecem/po.py`, `src/edgecem/installed.py`, `tests/test_aircraft.py` |
 | 7 | The planner picks a valid solver for each part, states a fair error, and refuses otherwise | Rule tests and checks after each run | `src/edgecem/planner.py`, `tests/test_planner.py` |
-| 8 | An agent can use it safely through MCP | Client-server test over standard input and output; file access limited to a workspace | `src/edgecem/mcp.py`, `tests/test_agent.py` |
+| 8 | An agent can use it safely through MCP | Client-server test over standard input and output; APAB's agent loop with a scripted model; file access limited to a workspace | `src/edgecem/mcp.py`, `src/edgecem/interop/apab.py`, `tests/test_agent.py`, `tests/test_apab.py` |
 | 9 | Exports mean what their readers expect | Tests against the installed consumer packages | `src/edgecem/interop/touchstone.py`, `tests/test_interop.py` |
 
 ## Targets that were missed

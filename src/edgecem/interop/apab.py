@@ -1,8 +1,10 @@
-"""Adapter for the Agentic Phased Array Builder (``apab``).
+"""EdgeCEM for the Agentic Phased Array Builder (``apab``).
 
-Installing EdgeCEM registers this class under the ``apab.em_adapters`` entry point, where
-``apab`` looks for external electromagnetic tools. The exported Touchstone and far-field
-files are in the formats ``apab`` imports.
+Two routes. ``edgecem-apab`` is the ``apab`` command with EdgeCEM's tools added, so its agent
+can plan and run installed-array simulations: ``edgecem-apab design "..."``. Separately,
+installing EdgeCEM registers :class:`EdgeCEMAdapter` under the ``apab.em_adapters`` entry
+point, where ``apab`` lists external tools. Either way the Touchstone and far-field files a run
+writes are in the formats ``apab`` imports.
 """
 
 from __future__ import annotations
@@ -67,3 +69,33 @@ class EdgeCEMAdapter:
             "status": outcome.status,
             "failed_checks": outcome.summary["failed_checks"],
         }
+
+
+def add_tools() -> None:
+    """Add EdgeCEM's tools to ``apab``'s server, under ``apab``'s own file rules.
+
+    Every agent and server started later in this process offers them. Calling it again changes
+    nothing.
+    """
+    from apab.core.workspace import resolve_input_path, resolve_output_path
+    from apab.mcp.server import get_mcp
+
+    from edgecem.mcp import register_tools
+
+    global _added
+    if not _added:
+        register_tools(get_mcp(), resolve_input_path, resolve_output_path)
+        _added = True
+
+
+_added = False
+
+
+def main() -> None:
+    """Run the ``apab`` command line with EdgeCEM's tools available to its agent."""
+    try:
+        from apab.cli import main as apab_main
+    except ImportError as error:
+        raise SystemExit("edgecem-apab needs: pip install apab 'edgecem[mcp]'") from error
+    add_tools()
+    apab_main()

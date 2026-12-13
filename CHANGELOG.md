@@ -15,5 +15,5 @@ First version.
   platforms that fit in memory.
 - STEP, IGES, BREP, STL and MSH import.
 - Planner that assigns solvers to parts of a problem from measured errors, with checks after the
-  run. MCP server and an adapter for the Agentic Phased Array Builder.
+  run. MCP server, and `edgecem-apab`, which adds its tools to the Agentic Phased Array Builder.
 - Export to Touchstone, phased-array-modeling, OpenSatCom and metasurface-py; import from EdgeFEM.

@@ -11,6 +11,7 @@ import argparse
 import os
 import re
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -82,14 +83,30 @@ def create_server(workspace: str | Path) -> FastMCP:
             raise ValueError(f"{name!r} is outside the workspace {root}")
         return path
 
+    def existing(name: str) -> Path:
+        path = inside(name)
+        if not path.is_file():
+            raise ValueError(f"no file {name!r} in the workspace")
+        return path
+
+    register_tools(server, existing, inside)
+    return server
+
+
+def register_tools(
+    server: FastMCP, read_path: Callable[[str], Path], write_path: Callable[[str], Path]
+) -> None:
+    """Add the EdgeCEM tools to any FastMCP server.
+
+    ``read_path`` and ``write_path`` turn a name given by the agent into a path and must raise
+    ``ValueError`` for anything outside the folder the agent may use.
+    """
+
     def localize(problem: Problem) -> Problem:
         data = problem.to_dict()
         platform = data.get("platform") or {}
         if platform.get("path"):
-            path = inside(platform["path"])
-            if not path.is_file():
-                raise ValueError(f"no file {platform['path']!r} in the workspace")
-            platform["path"] = str(path)
+            platform["path"] = str(read_path(platform["path"]))
         return Problem.from_dict(data)
 
     @server.tool()
@@ -123,14 +140,14 @@ def create_server(workspace: str | Path) -> FastMCP:
                 "edge diffraction and creeping waves in physical optics",
                 "a platform reflecting back into the array, unless it is solved in full",
             ],
-            "workspace": str(root),
             "example_problem": EXAMPLE,
         }
 
     @server.tool()
     async def edgecem_plan(problem: Problem) -> dict[str, Any]:
-        """Split a problem into domains and choose solvers, without solving anything.
+        """Split an array, radome and platform problem into domains and choose solvers.
 
+        Nothing is solved. edgecem_capabilities has a complete example of ``problem``.
         Returns the chosen split with expected error, unknowns, memory and time, and every
         alternative with the reason it was not chosen. ``feasible`` is false when no supported
         split meets accuracy_db within the limits.
@@ -147,7 +164,8 @@ def create_server(workspace: str | Path) -> FastMCP:
         """Plan and solve a problem, check the result, and write its files.
 
         Returns scan results per frequency and plane, the radome's effect if there is one, and
-        ``status``: "ok", or "suspect" with ``failed_checks``. Files: summary.json,
+        ``status``: "ok", or "suspect" with ``failed_checks``, in which case do not rely on the
+        numbers. Quote expected_error_db with any result. Files: summary.json,
         problem.json, Touchstone S-parameters and a far-field table per frequency. Runs take
         seconds to minutes; edgecem_plan gives an estimate.
         """
@@ -156,7 +174,7 @@ def create_server(workspace: str | Path) -> FastMCP:
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
                 raise ValueError("run_id may hold only letters, digits, - and _, up to 64")
             with _solver:
-                return planner.run(localize(problem), inside(run_id)).summary
+                return planner.run(localize(problem), write_path(run_id)).summary
 
         return await _guard(work)
 
@@ -194,8 +212,6 @@ def create_server(workspace: str | Path) -> FastMCP:
             return {"thickness_m": stack.thickness, "response": rows}
 
         return await _guard(work)
-
-    return server
 
 
 async def _guard(work: Any) -> dict[str, Any]:

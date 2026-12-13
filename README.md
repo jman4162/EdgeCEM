@@ -118,10 +118,15 @@ files only inside its workspace folder.
 {"mcpServers": {"edgecem": {"command": "edgecem-mcp", "args": ["--workspace", "/path/to/work"]}}}
 ```
 
-Installing EdgeCEM next to the
-[Agentic Phased Array Builder](https://github.com/jman4162/agentic-phased-array-builder) also
-makes it appear in that tool's list of EM adapters, and `apab` can import the files a run
-writes. `apab` does not start EdgeCEM runs itself yet, so give the agent both servers.
+For the [Agentic Phased Array Builder](https://github.com/jman4162/agentic-phased-array-builder),
+`edgecem-apab` is the `apab` command with these tools added to its agent. The agent can then plan
+and run an installed array, and import the result for `apab`'s own pattern and link tools:
+
+```bash
+pip install apab "edgecem[mcp]"
+edgecem-apab design          # same commands and configuration as apab
+edgecem-apab mcp serve       # both tool sets from one server
+```
 
 ## How accurate is it
 

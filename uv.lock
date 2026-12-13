@@ -42,6 +42,30 @@ wheels = [
 ]
 
 [[package]]
+name = "apab"
+version = "0.6.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "diskcache" },
+    { name = "h5py" },
+    { name = "matplotlib" },
+    { name = "mcp" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "phased-array-modeling" },
+    { name = "phased-array-systems" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "rich" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/44/5e/089bc44f510379498d9e863737e3f07d8d39f049429c8e1c4ed0c0e35008/apab-0.6.0.tar.gz", hash = "sha256:d5d8fa26aa3962b4b8f2995c9823afaa3408817d3b54dc8342a8538c106041e6", size = 8248933, upload-time = "2026-12-03T08:24:39.511Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/17/9a/d4ead4a827eec85474bd7dd10a9a3e5b7513a1751e2f2fa95c03173e2a4d/apab-0.6.0-py3-none-any.whl", hash = "sha256:cca9a98945d77f0bc65fb7344558ef7eb3688300d2bc753cd6f3e98a87595521", size = 120032, upload-time = "2026-12-03T08:24:38.21Z" },
+]
+
+[[package]]
 name = "ast-serialize"
 version = "0.13.1"
 source = { registry = "https://pypi.org/simple" }
@@ -628,6 +652,15 @@ wheels = [
 ]
 
 [[package]]
+name = "diskcache"
+version = "5.6.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/3f/21/1c1ffc1a039ddcc459db43cc108658f32c57d271d7289a2794e401d0fdb6/diskcache-5.6.3.tar.gz", hash = "sha256:2c3a3fa2743d8535d832ec61c2054a1641f41775aa7c556758a109941e33e4fc", size = 67916, upload-time = "2023-08-31T06:12:00.316Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3f/27/4570e78fc0bf5ea0ca45eb1de3818a23787af9b390c0b0a0033a1b8236f9/diskcache-5.6.3-py3-none-any.whl", hash = "sha256:5e31b2d5fbad117cc363ebaf6b689474db18a1f6438bc82358b024abd4c2ca19", size = 45550, upload-time = "2023-08-31T06:11:58.822Z" },
+]
+
+[[package]]
 name = "edgecem"
 version = "0.1.0"
 source = { editable = "." }
@@ -655,6 +688,7 @@ plot = [
 
 [package.dev-dependencies]
 consumers = [
+    { name = "apab" },
     { name = "edgefem", marker = "(python_full_version < '3.14' and platform_machine == 'x86_64') or (python_full_version < '3.14' and sys_platform == 'darwin')" },
     { name = "metasurface-py" },
     { name = "opensatcom" },
@@ -664,6 +698,7 @@ crosscheck = [
     { name = "necpp" },
 ]
 dev = [
+    { name = "apab" },
     { name = "edgefem", marker = "(python_full_version < '3.14' and platform_machine == 'x86_64') or (python_full_version < '3.14' and sys_platform == 'darwin')" },
     { name = "metasurface-py" },
     { name = "mypy" },
@@ -697,6 +732,7 @@ provides-extras = ["cad", "mcp", "pam", "plot"]
 
 [package.metadata.requires-dev]
 consumers = [
+    { name = "apab", specifier = ">=0.6" },
     { name = "edgefem", marker = "(python_full_version < '3.14' and platform_machine == 'x86_64') or (python_full_version < '3.14' and sys_platform == 'darwin')", specifier = ">=1.1.1" },
     { name = "metasurface-py", specifier = ">=0.2" },
     { name = "opensatcom", specifier = ">=0.8" },
@@ -704,6 +740,7 @@ consumers = [
 ]
 crosscheck = [{ name = "necpp", specifier = ">=2.4" }]
 dev = [
+    { name = "apab", specifier = ">=0.6" },
     { name = "edgefem", marker = "(python_full_version < '3.14' and platform_machine == 'x86_64') or (python_full_version < '3.14' and sys_platform == 'darwin')", specifier = ">=1.1.1" },
     { name = "metasurface-py", specifier = ">=0.2" },
     { name = "mypy", specifier = ">=1.15" },
@@ -1106,7 +1143,7 @@ name = "librt"
 version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mypy-extensions" },
+    { name = "mypy-extensions", marker = "python_full_version < '3.15' or platform_python_implementation != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ed/82/9b31a8cd0fe33fde43132f43d2dab766976afc0d3d0763ea6082c4385b22/librt-0.17.0.tar.gz", hash = "sha256:fd18d1f708f78577556a7d76505048b9e3ad6ff61b8d9c91616a5a3f1e6c770b", size = 240190, upload-time = "2026-11-19T14:10:49.327Z" }
 wheels = [
@@ -1260,6 +1297,18 @@ wheels = [
 ]
 
 [[package]]
+name = "markdown-it-py"
+version = "4.3.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "mdurl" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/16/fc/cee2c45553c9a9bf77d8b0c391560c556d7ed756b1f0bb35eb5d48db09ea/markdown_it_py-4.3.0.tar.gz", hash = "sha256:91a58fa5b72c71a40cf7177250fd767480d7a2bb3ac426ccfb76fb90305fdaaa", size = 242701, upload-time = "2026-11-10T16:18:30.467Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c9/31/5f0ac2f1a1c67423c995c731a11cd4ad05d081a2be969d74f868bdb9cc70/markdown_it_py-4.3.0-py3-none-any.whl", hash = "sha256:7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa", size = 96951, upload-time = "2026-11-10T16:18:28.975Z" },
+]
+
+[[package]]
 name = "matplotlib"
 version = "3.11.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1355,6 +1404,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ba/93/0142dc84a666daf8ad51a34268f34c12fd6fda4f3810c4be2504eecc8212/mcp-1.30.0.tar.gz", hash = "sha256:445414625fce5c295faa505bb11bacece661ab6f4028d57c935db57820b7a3e4", size = 680511, upload-time = "2026-09-07T14:34:15.845Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f5/f4/e58bc33317c92a0203664daaf00bf6f41166cc0149e5d6870a03f7cd004a/mcp-1.30.0-py3-none-any.whl", hash = "sha256:666edb5009503e1047c9d60346a756f94b261f05cc2625f23d41c728ffc484d0", size = 234581, upload-time = "2026-09-07T14:34:14.266Z" },
+]
+
+[[package]]
+name = "mdurl"
+version = "0.1.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d6/54/cfe61301667036ec958cb99bd3efefba235e65cdeb9c84d24a8293ba1d90/mdurl-0.1.2.tar.gz", hash = "sha256:bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba", size = 8729, upload-time = "2022-08-14T12:40:10.846Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl", hash = "sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8", size = 9979, upload-time = "2022-08-14T12:40:09.779Z" },
 ]
 
 [[package]]
@@ -1803,6 +1861,26 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/92/e3/a0690b3811e099a00c2a62510bb78667cf045346f6050877844e1ed425f8/phased_array_modeling-1.9.0.tar.gz", hash = "sha256:5554ff2cf401ed520ae55d18dc4a5cc728ad58c106428fb56219f5b4e52fc680", size = 186247, upload-time = "2026-11-30T06:21:18.269Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/51/80/e5e33ebf02fed426f317b255358ccd4635dc43fd86dd52a079f6f1b3b3f4/phased_array_modeling-1.9.0-py3-none-any.whl", hash = "sha256:be79e7a158427000cf9d04e3002b1e36beb8cd88adf3b271f3d79f70a873a661", size = 126651, upload-time = "2026-11-30T06:21:16.998Z" },
+]
+
+[[package]]
+name = "phased-array-systems"
+version = "0.15.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "matplotlib" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "pandas" },
+    { name = "phased-array-modeling" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0d/36/061251d3ad4dda7db1eef9f8ec219c4bc90cb6d2f163f550ba726a05c81e/phased_array_systems-0.15.0.tar.gz", hash = "sha256:d786f73c4b9d8fceb138851259d64354e9c2b065de295aaa0f761bb6f59a927e", size = 483801, upload-time = "2026-12-06T18:14:56.532Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3e/3f/d5554110ca34d5ff22a427bbf7a2be5017f6277a58cde9de2b7b58127794/phased_array_systems-0.15.0-py3-none-any.whl", hash = "sha256:e86790d074bed3ba02903c043aecbfc5a9a88cbf77771e00294636480c19d2db", size = 198985, upload-time = "2026-12-06T18:14:55.241Z" },
 ]
 
 [[package]]
@@ -2348,6 +2426,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/22/f5/df4e9027acead3ecc63e50fe1e36aca1523e1719559c499951bb4b53188f/referencing-0.37.0.tar.gz", hash = "sha256:44aefc3142c5b842538163acb373e24cce6632bd54bdb01b21ad5863489f50d8", size = 78036, upload-time = "2025-10-13T15:30:48.871Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/2c/58/ca301544e1fa93ed4f80d724bf5b194f6e4b945841c5bfd555878eea9fcb/referencing-0.37.0-py3-none-any.whl", hash = "sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231", size = 26766, upload-time = "2025-10-13T15:30:47.625Z" },
+]
+
+[[package]]
+name = "rich"
+version = "15.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "markdown-it-py" },
+    { name = "pygments" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c0/8f/0722ca900cc807c13a6a0c696dacf35430f72e0ec571c4275d2371fca3e9/rich-15.0.0.tar.gz", hash = "sha256:edd07a4824c6b40189fb7ac9bc4c52536e9780fbbfbddf6f1e2502c31b068c36", size = 230680, upload-time = "2026-04-12T08:24:00.75Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl", hash = "sha256:33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb", size = 310654, upload-time = "2026-04-12T08:24:02.83Z" },
 ]
 
 [[package]]

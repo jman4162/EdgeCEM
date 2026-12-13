@@ -49,6 +49,7 @@ plot = ["matplotlib>=3.8"]
 
 [project.scripts]
 edgecem-mcp = "edgecem.mcp:main"
+edgecem-apab = "edgecem.interop.apab:main"
 
 # The Agentic Phased Array Builder finds external EM tools through this group.
 [project.entry-points."apab.em_adapters"]
@@ -67,6 +68,7 @@ consumers = [
   "phased-array-modeling>=1.9",
   "opensatcom>=0.8",
   "metasurface-py>=0.2",
+  "apab>=0.6",
   "edgefem>=1.1.1; python_version < '3.14' and (sys_platform == 'darwin' or platform_machine == 'x86_64')",
 ]
 # Independent solvers. necpp is GPL: a test tool only, never a dependency of the wheel.
@@ -115,7 +117,7 @@ warn_unreachable = true
 files = ["src/edgecem"]
 
 [[tool.mypy.overrides]]
-module = ["numba.*", "scipy.*", "gmsh.*", "phased_array.*", "metasurface_py.*", "opensatcom.*", "mcp.*"]
+module = ["numba.*", "scipy.*", "gmsh.*", "phased_array.*", "metasurface_py.*", "opensatcom.*", "mcp.*", "apab.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
