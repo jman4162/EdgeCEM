@@ -13,25 +13,35 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "John Hodge" }]
 keywords = [
-  "electromagnetics",
-  "method-of-moments",
-  "physical-optics",
-  "phased-array",
-  "vivaldi",
-  "metasurface",
-  "reconfigurable-intelligent-surface",
-  "radome",
   "antenna",
+  "antenna-arrays",
+  "beamforming",
+  "computational-electromagnetics",
+  "electromagnetics",
+  "mcp",
+  "metasurface",
+  "method-of-moments",
+  "phased-array",
+  "physical-optics",
+  "radar",
+  "radome",
+  "reconfigurable-intelligent-surface",
+  "rf-engineering",
+  "vivaldi",
 ]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Science/Research",
+  "Intended Audience :: Telecommunications Industry",
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering",
+  "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
   "Topic :: Scientific/Engineering :: Physics",
   "Typing :: Typed",
 ]
@@ -57,6 +67,8 @@ edgecem = "edgecem.interop.apab:EdgeCEMAdapter"
 
 [project.urls]
 Homepage = "https://github.com/jman4162/EdgeCEM"
+Documentation = "https://github.com/jman4162/EdgeCEM/tree/main/docs"
+Changelog = "https://github.com/jman4162/EdgeCEM/blob/main/CHANGELOG.md"
 Source = "https://github.com/jman4162/EdgeCEM"
 Issues = "https://github.com/jman4162/EdgeCEM/issues"
 

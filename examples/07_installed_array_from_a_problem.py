@@ -11,6 +11,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from _aircraft import write_aircraft
+from _picture import draw
 from _style import AQUA, BLUE, ORANGE, save
 
 from edgecem.planner import plan, run
@@ -73,3 +74,9 @@ axes[0].set_ylabel("realized gain (dBi)")
 axes[0].legend(loc="upper left", fontsize=8)
 axes[1].text(176, 18, "grey: physical optics\nis unreliable here", ha="right", va="top", fontsize=8)
 save(fig, "07_installed_array")
+
+weights = installed.steering_weights(np.radians(45), 0.0)
+save(
+    draw(installed, weights, "4 x 4 array under a radome on an aircraft, beam at 45°"),
+    "07_currents",
+)

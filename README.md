@@ -1,5 +1,11 @@
 # EdgeCEM
 
+[![PyPI](https://img.shields.io/pypi/v/edgecem)](https://pypi.org/project/edgecem/)
+[![Python](https://img.shields.io/pypi/pyversions/edgecem)](https://pypi.org/project/edgecem/)
+[![CI](https://github.com/jman4162/EdgeCEM/actions/workflows/ci.yml/badge.svg)](https://github.com/jman4162/EdgeCEM/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/jman4162/EdgeCEM/blob/main/LICENSE)
+[![Status: alpha](https://img.shields.io/badge/status-alpha-orange)](#how-accurate-is-it)
+
 Electromagnetic simulation of finite antenna arrays and what surrounds them, in Python:
 
 - **Finite phased arrays.** Every element is solved with its coupling to the others, so edge
@@ -22,7 +28,12 @@ element in detail, and array or link tools such as
 **Status: alpha.** Results have been checked against exact solutions and other solvers, with the
 errors listed below. None has been compared with a measurement.
 
-![Gain of a 4x4 array alone, under a radome, and on an aircraft](https://raw.githubusercontent.com/jman4162/EdgeCEM/main/docs/figures/07_installed_array.png)
+![Aircraft coloured by surface current, with a 4x4 dipole array under a radome on its back](https://raw.githubusercontent.com/jman4162/EdgeCEM/main/docs/figures/07_currents.png)
+
+A 4x4 dipole array under a sandwich radome, 0.75 wavelengths above an aircraft 12 wavelengths long.
+The planner chose the method of moments for the array, a two-way coupled wall for the radome and
+physical optics for the aircraft. Planning and solving took under a minute on a laptop
+([script](https://github.com/jman4162/EdgeCEM/blob/main/examples/07_installed_array_from_a_problem.py)).
 
 ## Install
 
@@ -68,8 +79,36 @@ pattern = installed.far_field(weights, np.radians(np.arange(0, 181)), [0.0])
 print(10 * np.log10(pattern.realized_gain.max()))
 ```
 
-The [examples](https://github.com/jman4162/EdgeCEM/tree/main/examples) cover a Vivaldi array
-from 3 to 10 GHz, a steered RIS, an ogive radome and an aircraft read from STEP.
+## Examples
+
+Each figure comes from a script in
+[examples](https://github.com/jman4162/EdgeCEM/tree/main/examples).
+
+**Installed array.** For the array pictured above, the radome and the aircraft together move the peak
+gain by less than 0.2 dB and the rest of the main beam by up to 0.5 dB. The lobes behind it change
+far more, but physical optics is unreliable there.
+
+![Gain of the array alone, under its radome and on the aircraft, steered to 0 and 45 degrees](https://raw.githubusercontent.com/jman4162/EdgeCEM/main/docs/figures/07_installed_array.png)
+
+**Wideband Vivaldi array.** From 3 to 10 GHz this 5x5 array accepts at least 77% of the incident
+power at scans of 0, 45 and 60 degrees. Commanded to endfire, its beam stops between 49 and 55
+degrees.
+
+![Power accepted, gain and beam direction of a 5x5 Vivaldi array over scan](https://raw.githubusercontent.com/jman4162/EdgeCEM/main/docs/figures/03_vivaldi_array.png)
+
+**Reconfigurable surface.** Choosing the load states with the coupling included never sends less
+power to the target than the usual phase ramp. With 2-bit cells it gains 10.7 dB at 70 degrees.
+
+![Reflection phase, scattered pattern and steering efficiency of a 10x10 surface](https://raw.githubusercontent.com/jman4162/EdgeCEM/main/docs/figures/04_ris_steering.png)
+
+**Antenna on an aircraft.** For a single dipole with no ground plane, physical optics is within 1.6 to
+1.8 dB RMS of the full solution up to 75 degrees from vertical. Below the aircraft it is off by a
+median of 5 to 13 dB.
+
+![Gain of a dipole on an aircraft from the full solution and from physical optics](https://raw.githubusercontent.com/jman4162/EdgeCEM/main/docs/figures/06_antenna_on_aircraft.png)
+
+A fifth figure shows insertion loss and pointing error over scan under an
+[ogive radome](https://github.com/jman4162/EdgeCEM/blob/main/docs/figures/05_radome_scan.png).
 
 ## Let the planner split the problem
 
@@ -136,7 +175,8 @@ edgecem-apab mcp serve       # both tool sets from one server
 | Round wire dipole, input impedance | NEC2 | 0.4% (thin), 4% (thicker) |
 | Strip dipole 0.01 wavelengths wide, input impedance | NEC2 | 9.5%, target was 5% |
 | Vivaldi element, scattered pattern | Bempp-cl | 0.04 dB |
-| Dipole inside layered spherical shells, pattern | Exact series | 0.16 to 0.43 dB RMS, target was 0.3 |
+| Dipole inside layered spherical shells, radius 2 to 4 wavelengths | Exact series | 0.36 to 0.51 dB RMS at worst for each wall, target was 0.3 |
+| Same, radius 1.5 to 1.85 | Same | 0.57 to 0.75 dB RMS at worst |
 | Array under thin domes, insertion loss | Wall inside the moment-method matrix | 0.1 dB |
 | Array under ogives, single wall or sandwich, insertion loss | Same | 0.1 to 0.5 dB |
 | 4x4 array on an aircraft, physical optics, main beam | Full method of moments | 0.4 dB RMS |
@@ -149,15 +189,23 @@ comparison, including the missed targets, and is written by a script that measur
 
 - **Dielectric substrates.** Dielectrics exist only as radome walls, so printed patches, printed
   Vivaldis and substrate-backed RIS cells are out of reach.
-- **Pointing budgets for pointed radomes.** Under an ogive with a dense wall, boresight error was
-  wrong by up to 4 degrees on a 34 degree beam. Treat it as a trend.
+- **Radome walls that reflect strongly**, such as a quarter-wave wall. The radome model was off by
+  1 dB or more for some of them, so the planner refuses them. Half-wave, thin and sandwich walls
+  pass if they are tuned for the band.
+- **Pointing budgets under a radome.** For a 34 degree beam, boresight error was wrong by up to 1
+  degree under domes, which can be more than the true value, and by up to 4 degrees under an ogive
+  with a dense wall. Treat it as a trend unless the wall is thin enough to be solved as a sheet.
 - **Very small changes in match under a radome.** Changes in S below about 0.01 are not resolved.
 - **Shadowed directions on large platforms.** Physical optics has no edge diffraction or creeping
   waves. Behind the aircraft it was off by a median of up to 13 dB.
+- **Beams that pass close to the platform.** The planner refuses physical optics when the platform is
+  within 30 degrees of a commanded beam. Over a wide, flat skin that means scans past about 65
+  degrees, unless the platform is small enough to solve in full.
 - **Reflections from the platform into the array**, unless both are small enough to solve
   together. The result carries an estimate of what was left out.
 - **Large arrays.** Memory grows with the square of the unknowns: about 30,000 fit in 14 GB, or
-  roughly 9 x 9 Vivaldi elements.
+  roughly 9 x 9 Vivaldi elements. The planner also refuses any part that needs more than 100,000
+  triangles.
 - Frequency-selective radomes, rain layers, sharp-tip corrections, GPUs.
 
 On endfire and deep scan: the 5 x 5 Vivaldi example keeps its gain within 1 dB to 45 degrees.
@@ -178,7 +226,7 @@ the command. The scan report shows this instead of assuming the beam went where 
 
 ```bash
 uv sync --all-extras --group dev
-uv run pytest                                  # about four minutes; -m "not slow" for less
+uv run pytest                                  # about eight minutes; -m "not slow" for less
 uv run python scripts/validation_report.py     # rewrites docs/validation.md
 ```
 
