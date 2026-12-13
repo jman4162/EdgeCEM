@@ -97,6 +97,7 @@ def create_server(workspace: str | Path) -> FastMCP:
             planner.LOCAL_WALL_OGIVE,
             planner.SHEET,
             planner.PO,
+            planner.PO_OPEN,
         )
         return {
             "methods": [

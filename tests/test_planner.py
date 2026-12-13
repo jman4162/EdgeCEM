@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from edgecem import planner
-from edgecem.planner import JOINT, LOCAL_WALL, LOCAL_WALL_OGIVE, PO, SHEET, plan, run
+from edgecem.planner import JOINT, LOCAL_WALL, LOCAL_WALL_OGIVE, PO, PO_OPEN, SHEET, plan, run
 from edgecem.problem import Problem
 
 L = 0.0299792458  # wavelength at 10 GHz
@@ -90,6 +90,25 @@ def test_small_platform_is_not_given_to_physical_optics():
     p = plan(problem(platform=ball))
     assert solvers(p)["platform"] is JOINT
     assert "checked from 3 by 1.5" in objections(p)
+
+
+def test_array_without_a_ground_plane_gets_the_larger_physical_optics_error():
+    """Half its power strikes the platform, so errors there reach the main beam."""
+    big = {**FUSELAGE, "radius_m": 2 * L, "length_m": 12 * L, "center_m": [0, 0, -3 * L]}
+    ask = problem(platform=big, accuracy_db=2.0, memory_limit_gb=2.0)
+    assert solvers(plan(ask))["platform"] is PO
+    del ask["array"]["ground_spacing_m"]
+    p = plan(ask)
+    assert solvers(p)["platform"] is PO_OPEN
+    assert p.choice.error_db == 1.7
+    assert not plan({**ask, "accuracy_db": 1.5}).feasible
+
+
+def test_platform_in_the_beam_is_not_given_to_physical_optics():
+    ahead = {"shape": "plate", "size_m": [5 * L, 5 * L, 0], "center_m": [0, 0, 3 * L]}
+    p = plan(problem(platform=ahead, accuracy_db=2.0))
+    assert solvers(p)["platform"] is JOINT
+    assert "forward axis" in objections(p)
 
 
 def test_wall_decides_the_radome_model():

@@ -34,7 +34,8 @@ def load_mesh(path: str | Path, max_edge: float, unit: str = "m", name: str | No
         File to read. STEP, IGES, BREP and STL surfaces are meshed here; a MSH file is
         used as it is.
     max_edge : float
-        Target element size in metres.
+        Target element size in metres. gmsh overshoots it on a few edges, by up to 1.6
+        times; beyond that a warning is given.
     unit : {"m", "cm", "mm", "in", "ft"}
         Length unit of files that do not state one (BREP, STL and MSH). STEP and IGES
         files carry their own unit and ignore this.

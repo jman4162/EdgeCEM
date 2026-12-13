@@ -88,11 +88,19 @@ LOCAL_WALL_OGIVE = Method(
 PO = Method(
     "one-way physical optics",
     0.7,
-    "full method of moments on plate, box and cylinder: 0.15 to 0.6 dB RMS in the lit region",
+    "full method of moments for 2x2 and 4x4 arrays with a ground plane above aircraft 8 and 12 "
+    "wavelengths long: main beam within 0.5 dB RMS and 0.8 dB at worst, scanned to 60 degrees",
     (
         "no edge diffraction or creeping waves, so shadowed directions are unreliable",
         "the platform does not change the antenna's S-parameters",
     ),
+)
+PO_OPEN = Method(
+    PO.name,
+    1.5,
+    "full method of moments for a dipole without a ground plane, half a wavelength above an "
+    "aircraft 8 wavelengths long: 1.4 dB RMS and 2.9 dB at worst within 3 dB of the peak",
+    (*PO.approximations, "half the radiated power strikes the platform, so its error shows fully"),
 )
 JOINT = Method("method of moments together with the array", 0.0, "same matrix as the array")
 
@@ -177,7 +185,7 @@ def _couplings(choice: Choice) -> list[str]:
         out.append("array and platform interact fully")
         if wall is not None and wall is not SHEET:
             out.append("radome and platform act on each other through the same iteration")
-    elif body is PO:
+    elif body in (PO, PO_OPEN):
         out.append("array and radome light the platform; the platform does not act back")
     return out
 
@@ -218,6 +226,10 @@ def build_geometry(problem: Problem) -> Geometry:
         size = np.sort(np.ptp(platform.vertices, axis=0))[::-1] / long
         facts["platform_gap_wavelengths"] = _gap(array.mesh, platform, long)
         facts["platform_size_wavelengths"] = [round(float(x), 2) for x in size]
+        centre = [*array.positions[:, :2].mean(axis=0), array.mesh.vertices[:, 2].max()]
+        away = platform.vertices - centre
+        polar = np.arctan2(np.hypot(away[:, 0], away[:, 1]), away[:, 2])
+        facts["platform_angle_from_beam_deg"] = round(float(np.degrees(polar.min())), 1)
         if radome is not None:
             facts["radome_to_platform_wavelengths"] = _gap(radome.mesh, platform, long)
     return Geometry(array, radome, platform, facts)
@@ -294,7 +306,9 @@ def plan(problem: Problem | dict[str, Any]) -> Plan:
     walls: list[Method | None] = [None]
     if p.radome is not None:
         walls = [LOCAL_WALL_OGIVE if p.radome.shape == "ogive" else LOCAL_WALL, SHEET]
-    bodies: list[Method | None] = [None] if geometry.platform is None else [PO, JOINT]
+    backed = p.array.ground if p.array.element.type == "vivaldi" else p.array.ground_spacing_m
+    optics = PO if backed else PO_OPEN
+    bodies: list[Method | None] = [None] if geometry.platform is None else [optics, JOINT]
     choices = [_assess(p, geometry, w, b) for w, b in itertools.product(walls, bodies)]
     valid = sorted((c for c in choices if not c.objections), key=lambda c: (c.minutes, c.error_db))
     chosen = valid[0] if valid else None
@@ -329,7 +343,7 @@ def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -
             against.append("the radome touches the array")
     if wall is not None and wall is not SHEET and p.radome is not None:
         _check_local_wall(p.radome, f, body, against)
-    if body is PO:
+    if body in (PO, PO_OPEN):
         _check_po(f, against)
 
     unknowns = sum(build_rwg(m).n for m in matrix)
@@ -380,6 +394,12 @@ def _check_po(f: dict[str, Any], against: list[str]) -> None:
             f"the platform is {f['platform_gap_wavelengths']} wavelengths from the array; "
             "one-way physical optics was checked down to 0.5"
         )
+    if f["platform_angle_from_beam_deg"] < 75:
+        against.append(
+            f"the platform reaches within {f['platform_angle_from_beam_deg']} degrees of the "
+            "array's forward axis; physical optics was checked only for platforms beside or "
+            "behind the array"
+        )
     size = f["platform_size_wavelengths"]
     if size[0] < 3 or size[1] < 1.5:
         against.append(
@@ -406,7 +426,7 @@ def _minutes(
         n = g.radome.mesh.n_triangles
         radiators += n
         fields += 6 * (6 * triangles * n + n * n)
-    if body is PO and g.platform is not None:
+    if body in (PO, PO_OPEN) and g.platform is not None:
         n = 3 * g.platform.n_triangles
         fields += 3 * radiators * n * 2
         seconds += 2e-10 * ports * n * g.platform.n_triangles
@@ -509,7 +529,7 @@ def _solve(work: Plan, frequency: float) -> tuple[ArrayResult, ArrayBehaviour]:
             full = cover_thin(array, g.radome, frequency, z0, **options)
         else:
             full = cover(bare, g.radome)
-    if body is PO:
+    if body in (PO, PO_OPEN):
         assert g.platform is not None
         full = install(full, g.platform)
     return bare, full
