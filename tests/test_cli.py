@@ -128,6 +128,17 @@ def test_a_crash_is_not_called_bad_input(capsys, problem, monkeypatch, tmp_path)
     assert reply["error"] == "the matrix is singular"
 
 
+def test_a_missing_extra_says_what_to_install_without_a_trace(
+    capsys, problem, tmp_path, monkeypatch
+):
+    run(capsys, "run", problem(SMALL), "--out", tmp_path / "out")
+    monkeypatch.setitem(sys.modules, "matplotlib.figure", None)
+    code, reply, err = run(capsys, "render", tmp_path / "out")
+    assert code == 1
+    assert "edgecem[plot]" in reply["error"]
+    assert "Traceback" not in err
+
+
 def test_wall_from_layers_and_from_a_problem(capsys, problem):
     layers = [
         f"{x['thickness_m']},{x['eps_r']},{x['loss_tangent']}" for x in EXAMPLE["radome"]["layers"]

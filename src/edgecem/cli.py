@@ -40,6 +40,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except _InputError as error:
         code, reply = BAD_INPUT, {"status": "failed", "error": str(error)}
         _say(f"error: {error}")
+    except ImportError as error:  # an optional package is missing; the message names it
+        code, reply = BROKEN, {"status": "failed", "error": str(error)}
+        _say(f"error: {error}")
     except Exception as error:  # noqa: BLE001 - reported below with its own exit code
         text = str(error) or type(error).__name__
         traceback.print_exc()

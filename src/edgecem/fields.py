@@ -21,7 +21,9 @@ from edgecem.mesh import Mesh, encloses, within
 from edgecem.radome import Radome, RadomeResult
 from edgecem.results import ComplexArray, FloatArray
 
-FIELD_MARGIN = 0.15  # wavelengths; refining the mesh changes the field by under 1% beyond this
+# Wavelengths. Beyond this, refining a radome's mesh changes the field by under 1%; at 0.05 it
+# changed by about 30%. docs/validation.md has the numbers for antennas and platforms.
+FIELD_MARGIN = 0.15
 _COARSEST = 1 / 6  # wavelengths between samples; coarser ones show waves that are not there
 _MAX_POINTS = 241  # along each side when the spacing is chosen here
 _LIMIT = 2_000_000  # points in one slice
