@@ -138,6 +138,25 @@ walls that reflect strongly. Those designs carry the planner's reason, the statu
 1.5 dB, the most measured for a quarter-wave shell rounded up. Run it again after a change to the radome model;
 `--check` solves two of the designs and compares.
 
+## Materials
+
+A layer is a `Layer` of constants or a `MaterialLayer`. The second has no permittivity attribute; only
+`at(frequency)` gives one, so solver code that forgets the frequency fails at once. `LayerStack.at` resolves
+all layers, and for constants it returns them as they are.
+
+- A table is interpolated over the logarithm of frequency. One row with a stated range follows the
+  wideband Debye model of Djordjevic and Sarkar, which is causal.
+- Outside its range a material warns and holds its last value. The planner refuses, `edgecem wall` marks
+  the result as suspect, and wall maps stop there.
+- Library values were read from the printed tables, not from recognised text, which had two losses wrong
+  by a factor of ten. Where the source has a second method or laboratory, the stated error covers it.
+- `summary.json` holds the full table of each material used, and the hash of a problem includes it.
+- The expected error of a run is that of the solvers. The uncertainty of a material comes on top, and the
+  plan says so.
+
+`tolerance.wall_spread` computes all combinations of the limits and 1000 walls between them. The limits alone
+are not enough: a tuned wall has its lowest loss inside the range.
+
 ## Local app
 
 `edgecem ui` starts `edgecem.ui.server`, which serves the same page with another payload. The page then asks

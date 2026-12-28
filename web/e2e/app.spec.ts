@@ -123,6 +123,18 @@ test('units change what is shown and not the design', async ({ page }) => {
   await expect(field(page, 'Radius').first()).toHaveValue('76.2');
 });
 
+test('a material brings its values, and is refused where it has none', async ({ page }) => {
+  await open(page);
+  await page.getByLabel('Material of layer 1').selectOption('quartz_cyanate');
+  await expect(page.getByText(/3\.269, loss tangent 0\.004 at 10 GHz/)).toBeVisible();
+  await expect(verdict(page)).toContainText('leaves out the uncertainty');
+  await page.getByText('Show what manufacturing limits do').click();
+  await expect(page.locator('.plot .band')).toHaveCount(2);
+  await field(page, 'Frequencies').fill('3');
+  await expect(verdict(page)).toContainText('quartz_cyanate is known from 4 to 40 GHz');
+  await expect(page.getByRole('button', { name: 'Solve' })).toBeDisabled();
+});
+
 test('nothing is cut off on a phone, and the whole radome is in the picture', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page);

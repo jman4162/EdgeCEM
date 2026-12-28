@@ -2,7 +2,7 @@
 
 import { resolve, unpack } from '../data/decode';
 import type { Payload, View } from '../data/types';
-import type { Problem } from './design';
+import type { Layer, Limits, Problem } from './design';
 
 export interface PlanReply {
   feasible: boolean;
@@ -45,9 +45,32 @@ export interface Job {
   error?: string;
 }
 
+export interface MaterialInfo {
+  name: string;
+  low_hz: number;
+  high_hz: number;
+  eps_r_error: number | null;
+  source: string;
+  note: string;
+}
+
+type Pair = Record<'te' | 'tm', number[]>;
+
+/** Loss of the flat wall against angle, exact at each frequency of the design. */
+export interface WallCurves {
+  incidence_deg: number[];
+  rows: {
+    frequency_hz: number;
+    layers: { eps_r: number; loss_tangent: number }[];
+    loss: Pair;
+    low: Pair;
+    high: Pair;
+  }[];
+}
+
 export interface Start {
   workspace: string;
-  capabilities: { example_problem: Problem };
+  capabilities: { example_problem: Problem; materials: MaterialInfo[] };
   runs: RunRow[];
 }
 
@@ -128,15 +151,21 @@ export class Api {
     return { ...reply, meshes: meshes.array ? { ...meshes, array: meshes.array } : null };
   }
 
-  async wall(
-    layers: { thickness_m: number; eps_r: number; loss_tangent?: number }[],
-    frequencies: number[],
+  wall = (
+    layers: Layer[],
+    frequencies_hz: number[],
+    tolerance: Limits | null,
     signal: AbortSignal,
-  ): Promise<NonNullable<View['wall']>> {
-    const ask = { layers, frequencies_hz: frequencies };
-    const reply = await this.json<{ wall: unknown; blob: string }>('wall', ask, signal);
-    return resolve(reply.wall, await unpack(reply.blob)) as NonNullable<View['wall']>;
-  }
+  ): Promise<WallCurves> =>
+    this.json(
+      'wall',
+      {
+        layers,
+        frequencies_hz,
+        tolerance: tolerance && { thickness: tolerance.thickness_m, eps_r: tolerance.eps_r },
+      },
+      signal,
+    );
 
   /** Saves the run as one page that works without this server. */
   async save(id: string): Promise<void> {

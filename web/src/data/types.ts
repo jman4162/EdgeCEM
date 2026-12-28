@@ -21,6 +21,7 @@ export interface WallLayer {
   thickness_m: number;
   eps_r: number;
   loss_tangent: number;
+  material?: string | null;
 }
 
 export interface RadomeMesh extends MeshData {

@@ -853,19 +853,58 @@ thead th {
   color: var(--muted);
 }
 .edit-layers {
-  width: 100%;
+  display: grid;
+  gap: 0.9rem;
 }
-.edit-layers caption {
-  text-align: left;
-  font-size: 0.87rem;
-  color: var(--muted);
-  padding-bottom: 0.2rem;
-}
-.edit-layers th,
-.edit-layers td {
+.layer {
   border: 0;
-  padding: 0.2rem 0.4rem 0.2rem 0;
-  font-size: 0.87rem;
+  padding: 0 0 0 0.8rem;
+  margin: 0;
+  min-width: 0;
+  border-left: 3px solid var(--glass);
+  display: grid;
+  gap: 0.5rem;
+}
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.pick select {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0.35rem 0.4rem;
+}
+.three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+.three .values {
+  grid-column: span 2;
+  align-self: end;
+}
+.stale {
+  opacity: 0.45;
+}
+.limits {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.6rem 1.4rem;
+  margin-top: 0.8rem;
+}
+.limits .check {
+  flex-basis: 100%;
+}
+.plot .band {
+  opacity: 0.2;
+  stroke: none;
 }
 .icon {
   padding: 0.35rem;

@@ -15,7 +15,9 @@ import numpy as np
 import pytest
 
 from edgecem import planner, report
-from edgecem.tools import EXAMPLE
+from edgecem.problem import LayerSpec
+from edgecem.tolerance import Tolerance
+from edgecem.tools import EXAMPLE, wall_response
 
 starlette = pytest.importorskip("starlette.testclient")
 from edgecem.ui import server
@@ -153,6 +155,19 @@ def test_bad_requests_are_refused(client):
         reply = client.post("/api/runs", json={"problem": SMALL, "run_id": run_id})
         assert reply.status_code == 400
         assert "run_id" in reply.json()["error"]
+    layer = [{"thickness_m": 0.003, "eps_r": 3}]
+    for more in (
+        {"tolerance": 3},
+        {"tolerance": {"thickness": "x"}},
+        {"tolerance": {"width": 1}},
+        {"tolerance": {"thickness": 1.0}},
+        {"frequencies_hz": ["x"]},
+        {"frequencies_hz": [-1]},
+        {"layers": [{"thickness_m": 0.003, "material": "../x.csv"}]},
+        {"layers": [{"thickness_m": 0.003, "material": "ptfe"}], "frequencies_hz": [30e9]},
+    ):
+        reply = client.post("/api/wall", json={"layers": layer, "frequencies_hz": [1e10]} | more)
+        assert reply.status_code == 400, more
     bad_layers = (
         [],
         [{"eps_r": 2}],
@@ -302,3 +317,18 @@ def test_plans_at_the_same_time_all_answer(client):
     for t in threads:
         t.join()
     assert replies == [True] * 3
+
+
+def test_the_wall_is_the_one_the_library_computes(client):
+    layers = [{"thickness_m": 0.0068, "material": "quartz_cyanate"}]
+    ask = {"layers": layers, "frequencies_hz": [9e9, 10e9], "tolerance": {"thickness": 1e-4}}
+    reply = client.post("/api/wall", json=ask).json()
+    want = wall_response([LayerSpec(**x) for x in layers], [9e9, 10e9], [0, 60], Tolerance(1e-4))[
+        "response"
+    ]
+    for n, i, row in ((0, 0, want[0]), (0, 60, want[1]), (1, 60, want[3])):
+        got = reply["rows"][n]
+        assert got["loss"]["te"][i] == pytest.approx(row["loss_te_db"], abs=1e-12)
+        assert got["low"]["tm"][i] == pytest.approx(row["loss_tm_low_db"], abs=1e-12)
+        assert got["high"]["te"][i] == pytest.approx(row["loss_te_high_db"], abs=1e-12)
+    assert reply["rows"][1]["layers"][0]["loss_tangent"] == 0.004

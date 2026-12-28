@@ -178,8 +178,8 @@ def test_the_planner_refuses_frequencies_the_material_has_no_values_for():
     problem = with_layers(*SANDWICH)
     good = planner.plan(problem)
     assert good.feasible
-    assert sum("Toray" in n for n in good.notes) == 1  # one note for the skins, not two
-    assert any("does not include the material" in n for n in good.notes)
+    (note,) = [n for n in good.notes if "leaves out the uncertainty" in n]
+    assert "quartz_cyanate (1.6%), rohacell_51_hf (1%)" in note
     problem["frequencies_hz"] = [3e9]
     bad = planner.plan(problem)
     assert not bad.feasible

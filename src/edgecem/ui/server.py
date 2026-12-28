@@ -25,11 +25,12 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from edgecem import planner
-from edgecem.bundle import check_fields, geometry_meshes, wall_loss
-from edgecem.layers import Layer, LayerStack
-from edgecem.problem import Problem
+from edgecem.bundle import check_fields, geometry_meshes
+from edgecem.materials import MaterialLayer, wall_of
+from edgecem.problem import LayerSpec, Problem
 from edgecem.report import Pack, embed, explore_payload, payload, viewer
 from edgecem.results import plain
+from edgecem.tolerance import Tolerance, wall_spread
 from edgecem.tools import capabilities
 from edgecem.workspace import Runs, Workspace
 
@@ -149,21 +150,35 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
         return reply
 
     def wall(data: dict[str, Any]) -> dict[str, Any]:
-        try:
-            layers = [
-                Layer(float(x["thickness_m"]), float(x["eps_r"]), float(x.get("loss_tangent", 0)))
-                for x in _list(data, "layers")
-            ]
-            frequencies = [float(f) for f in _list(data, "frequencies_hz")]
-        except (KeyError, TypeError, AttributeError) as error:
-            raise ValueError(
-                "each layer needs numbers for thickness_m and eps_r, and frequencies_hz must be numbers"
-            ) from error
-        if not all(np.isfinite(f) and f > 0 for f in frequencies):
+        specs = [LayerSpec.from_dict(x) for x in _list(data, "layers")]
+        stack = wall_of(runs.localize_layers(specs))
+        frequencies = _list(data, "frequencies_hz")
+        if not all(isinstance(f, (int, float)) and np.isfinite(f) and f > 0 for f in frequencies):
             raise ValueError("frequencies_hz must be positive and finite")
-        pack = Pack()
-        table = pack.walk(wall_loss(LayerStack(layers), frequencies), {})
-        return {"wall": table, "blob": pack.text()}
+        for x in stack.layers:
+            for f in frequencies:
+                if isinstance(x, MaterialLayer) and not x.material.covers(f):
+                    raise ValueError(x.material.gap(f))
+        limits = data.get("tolerance")
+        if limits is not None and not isinstance(limits, dict):
+            raise ValueError("tolerance must be an object")
+        try:
+            tolerance = Tolerance(**limits) if limits else Tolerance(0.0, 0.0, 0.0)
+        except TypeError as error:
+            raise ValueError(
+                "tolerance takes thickness, eps_r and loss_tangent, all numbers"
+            ) from error
+        angles = np.arange(0, 86, 1.0)
+        rows = []
+        for f in frequencies:
+            s = wall_spread(stack, f, np.cos(np.radians(angles)), tolerance)
+            parts = {"loss": s.loss_db, "low": s.loss_low_db, "high": s.loss_high_db}
+            row = {
+                name: dict(zip(("te", "tm"), v.tolist(), strict=True)) for name, v in parts.items()
+            }
+            layers = [{"eps_r": x.eps_r, "loss_tangent": x.loss_tangent} for x in stack.at(f)]
+            rows.append({"frequency_hz": f, "layers": layers, "walls": s.walls, **row})
+        return {"incidence_deg": angles.tolist(), "rows": rows}
 
     def begin(data: dict[str, Any]) -> dict[str, Any]:
         run_id = str(data.get("run_id", ""))

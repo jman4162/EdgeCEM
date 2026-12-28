@@ -2,10 +2,18 @@
 
 import { create } from 'zustand';
 import { load } from '../data/decode';
-import type { Explore, Run, View } from '../data/types';
-import { type Api, type Job, type Planned, Refusal, type RunRow } from './api';
+import type { Explore, Run } from '../data/types';
 import { opening, useChoices } from '../store';
-import type { Problem, Unit } from './design';
+import {
+  type Api,
+  type Job,
+  type MaterialInfo,
+  type Planned,
+  Refusal,
+  type RunRow,
+  type WallCurves,
+} from './api';
+import type { Limits, Problem, Unit } from './design';
 
 export type Page = 'design' | 'runs' | 'run' | 'explore';
 
@@ -22,7 +30,13 @@ interface AppState {
   /** The last geometry that could be built, to look at while a new one is made. */
   shown: Planned['meshes'];
   planError: string | null;
-  wall: View['wall'] | null;
+  wall: WallCurves | null;
+  wallError: string | null;
+  /** The design that `wall` belongs to. */
+  wallOf: Problem | null;
+  materials: MaterialInfo[];
+  /** Limits to show on the wall chart, or null for the wall as designed. */
+  limits: Limits | null;
   runs: RunRow[];
   jobs: Job[];
   /** A run was asked for, and the server has not answered yet. */
@@ -47,6 +61,10 @@ export const useApp = create<AppState>(() => ({
   shown: null,
   planError: null,
   wall: null,
+  wallError: null,
+  wallOf: null,
+  materials: [],
+  limits: null,
   runs: [],
   jobs: [],
   starting: false,
@@ -84,7 +102,13 @@ export async function begin(made: Api): Promise<void> {
   } catch {
     // a damaged copy is not worth more than the example
   }
-  set({ api: made, workspace: start.workspace, runs: start.runs, name: freeName(start.runs) });
+  set({
+    api: made,
+    workspace: start.workspace,
+    runs: start.runs,
+    name: freeName(start.runs),
+    materials: start.capabilities.materials,
+  });
   edit(problem);
   void follow();
 }
@@ -131,13 +155,7 @@ export function edit(problem: Problem): void {
   asked = control;
   waiting = setTimeout(() => {
     const current = (): boolean => asked === control;
-    const layers = problem.radome?.layers;
-    if (layers?.length) {
-      api()
-        .wall(layers, problem.frequencies_hz, control.signal)
-        .then((wall) => current() && set({ wall }))
-        .catch(() => current() && set({ wall: null }));
-    } else set({ wall: null });
+    void drawWall(problem, control);
     api()
       .plan(problem, control.signal)
       .then((planned) => {
@@ -150,6 +168,30 @@ export function edit(problem: Problem): void {
         set({ planError: words(error) });
       });
   }, 250);
+}
+
+let drawing = 0;
+
+/** The wall chart, or why there is none. */
+async function drawWall(problem: Problem, control: AbortController): Promise<void> {
+  const mine = ++drawing;
+  const layers = problem.radome?.layers;
+  let wall: WallCurves | null = null;
+  let wallError: string | null = null;
+  try {
+    if (layers?.length) {
+      wall = await api().wall(layers, problem.frequencies_hz, get().limits, control.signal);
+    }
+  } catch (error) {
+    wallError = words(error);
+  }
+  if (asked === control && mine === drawing) set({ wall, wallError, wallOf: problem });
+}
+
+export function setLimits(limits: Limits | null): void {
+  set({ limits });
+  const { problem } = get();
+  if (problem && asked) void drawWall(problem, asked);
 }
 
 let following = false;

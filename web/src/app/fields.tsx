@@ -6,16 +6,17 @@ import { fault as report } from './state';
 
 interface TextProps {
   label: string;
+  /** What a screen reader says, where the label alone could be one of many. */
+  name?: string;
   /** What to show when nobody is typing. */
   shown: string;
   /** Takes the text, or returns what is wrong with it. */
   take: (text: string) => string | null;
   unit?: string;
-  hideLabel?: boolean;
   wide?: boolean;
 }
 
-export function TextField({ label, shown, take, unit, hideLabel, wide }: TextProps) {
+export function TextField({ label, name, shown, take, unit, wide }: TextProps) {
   const id = useId();
   const [typed, setTyped] = useState<{ text: string; fault: string | null; over: string } | null>(
     null,
@@ -29,12 +30,11 @@ export function TextField({ label, shown, take, unit, hideLabel, wide }: TextPro
   }, [id, fault]);
   return (
     <div className={wide ? 'field wide' : 'field'}>
-      <label htmlFor={id} className={hideLabel ? 'unseen' : undefined}>
-        {label}
-      </label>
+      <label htmlFor={id}>{label}</label>
       <span className="box">
         <input
           id={id}
+          aria-label={name}
           type="text"
           inputMode={wide ? undefined : 'decimal'}
           autoComplete="off"
@@ -67,6 +67,7 @@ export function TextField({ label, shown, take, unit, hideLabel, wide }: TextPro
 
 interface NumberProps {
   label: string;
+  name?: string;
   value: number;
   /** How much one shown unit is in the stored unit. */
   scale?: number;
@@ -74,7 +75,6 @@ interface NumberProps {
   least?: number;
   above?: number;
   whole?: boolean;
-  hideLabel?: boolean;
   onChange: (value: number) => void;
 }
 
@@ -85,7 +85,7 @@ export function NumberField(props: NumberProps) {
       label={props.label}
       shown={show(value / scale)}
       unit={props.unit}
-      hideLabel={props.hideLabel}
+      name={props.name}
       take={(text) => {
         const typed = parse(text);
         if (typed === null) return 'Type a number';

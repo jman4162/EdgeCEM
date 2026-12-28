@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import type { View } from '../data/types';
 import { useChoices } from '../store';
 import { Heat } from '../ui/Heat';
+import type { WallLayer } from '../data/types';
 import { Plot } from '../ui/Plot';
 import { fixed, frequency, length } from '../ui/format';
 
@@ -75,11 +76,7 @@ export function WallView({ view }: { view: View }) {
   );
 }
 
-function Layers({
-  layers,
-}: {
-  layers: { thickness_m: number; eps_r: number; loss_tangent: number }[];
-}) {
+function Layers({ layers }: { layers: WallLayer[] }) {
   return (
     <div className="table">
       <table className="layers">
@@ -96,7 +93,7 @@ function Layers({
             <tr key={i}>
               <th scope="row">
                 <i className={x.eps_r < 2 ? 'swatch foam' : 'swatch dense'} />
-                {i + 1}
+                {i + 1} {x.material?.replaceAll('_', ' ')}
               </th>
               <td>{length(x.thickness_m)}</td>
               <td>{fixed(x.eps_r, 2)}</td>

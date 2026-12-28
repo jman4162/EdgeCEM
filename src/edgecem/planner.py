@@ -754,11 +754,14 @@ def _notes(p: Problem, g: Geometry) -> tuple[str, ...]:
             "the dipoles have no ground plane, so they radiate up and down alike; set "
             "array.ground_spacing_m to add one"
         )
-    for m in _materials(p):
-        eps_r = "not stated" if m.eps_r_error is None else f"{100 * m.eps_r_error:.2g}% of eps_r"
+    known = [
+        m.name + (" (not stated)" if m.eps_r_error is None else f" ({100 * m.eps_r_error:.2g}%)")
+        for m in _materials(p)
+    ]
+    if known:
         notes.append(
-            f"{m.name}: {m.source or 'no source given'}; uncertainty {eps_r}. The expected error is "
-            "that of the solvers and does not include the material; see edgecem wall --tolerance"
+            "the expected error is that of the solvers and leaves out the uncertainty in the "
+            f"permittivity of {', '.join(known)}; 'edgecem wall --tolerance' shows what it does"
         )
     if widest > 60:
         notes.append(

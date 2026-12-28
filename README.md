@@ -206,6 +206,31 @@ advance. Make a wall thicker and watch it trap the beam, then let it out again a
 sandwich; steer the beam; compare a dome with a nose cone; then design one. Walls that the planner would
 refuse are included, because they show what a bad wall does, and they are marked as a rough guide.
 
+## Materials and tolerances
+
+A layer takes constants, `{"thickness_m": 0.001, "eps_r": 3.3, "loss_tangent": 0.004}`, or a material whose
+values follow frequency, `{"thickness_m": 0.001, "material": "quartz_cyanate"}`. `edgecem capabilities` lists the
+built-in ones: glass and quartz laminates, Rohacell HF foams, fused silica, PTFE and cross-linked polystyrene.
+Each has a public source, the range of frequencies it was measured over, and an uncertainty. They describe
+particular specimens. Design a real radome with measurements of your own laminate, in a file:
+
+```
+# source: our lab, panel 7
+# eps_r_error: 0.01
+frequency_hz,eps_r,loss_tangent
+8e9,3.30,0.004
+12e9,3.28,0.005
+```
+
+Use the name of the file as the material. The planner refuses frequencies that the values do not reach.
+
+```bash
+edgecem wall --layer 0.0068,quartz_cyanate --frequencies-hz 10e9 --tolerance 1e-4
+```
+
+This adds the lowest and highest loss and phase found when every layer may be 0.1 mm thicker or thinner and
+its permittivity off by the uncertainty of the material. `--tolerance 1e-4,0.02` sets 2% instead.
+
 ## Use it from an AI agent
 
 `edgecem-mcp` (or `edgecem mcp`) serves these tools over the Model Context Protocol: list the solvers

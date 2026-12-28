@@ -1,6 +1,6 @@
 /** The design on the left; what it looks like and what the planner makes of it on the right. */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useStage } from '../scene/useStage';
 import { drawParts, windowFor } from '../scene/parts';
 import { wavelength } from '../physics/steer';
@@ -9,8 +9,9 @@ import { Choice } from '../ui/controls';
 import { fixed, frequency, sentence } from '../ui/format';
 import { Plot } from '../ui/Plot';
 import { DesignForm } from './DesignForm';
-import { type Form, type Problem, write } from './design';
-import { cancel, openRun, savesFields, solve, useApp } from './state';
+import { type Form, type Limits, type Problem, write } from './design';
+import { NumberField } from './fields';
+import { cancel, openRun, savesFields, setLimits, solve, useApp } from './state';
 
 export function DesignPage({ problem }: { problem: Problem }) {
   return (
@@ -20,7 +21,7 @@ export function DesignPage({ problem }: { problem: Problem }) {
         <Preview problem={problem} />
         <div className="under">
           <Verdict />
-          <Wall problem={problem} />
+          <Wall />
           <Share problem={problem} />
         </div>
       </main>
@@ -212,55 +213,80 @@ function Verdict() {
   );
 }
 
-function Wall({ problem }: { problem: Problem }) {
-  const { wall } = useApp();
+const LIMITS: Limits = { thickness_m: 5e-5, eps_r: 0.02 };
+
+function Wall() {
+  const { wall, wallOf, wallError, problem, limits, unit } = useApp();
   const [at, setAt] = useState(0);
-  const f = problem.frequencies_hz[Math.min(at, problem.frequencies_hz.length - 1)] ?? 0;
-  const rows = useMemo(() => {
-    if (!wall) return null;
-    const n = wall.incidence_deg.data.length;
-    const band = Array.from(wall.frequency_hz.data);
-    // between the two nearest rows, because the band is sampled more coarsely than f is typed
-    const k = Math.min(
-      Math.max(
-        band.findIndex((x) => x >= f),
-        1,
-      ),
-      band.length - 1,
-    );
-    const [low, high] = [band[k - 1] ?? 0, band[k] ?? 1];
-    const share = Math.min(Math.max((f - low) / (high - low), 0), 1);
-    const row = (z: ArrayLike<number>): number[] =>
-      Array.from(
-        { length: n },
-        (_, i) => (1 - share) * (z[(k - 1) * n + i] ?? NaN) + share * (z[k * n + i] ?? NaN),
-      );
-    return [
-      { name: 'TE', colour: 'var(--series-1)', y: row(wall.loss_te_db.data) },
-      { name: 'TM', colour: 'var(--series-2)', y: row(wall.loss_tm_db.data), dashed: true },
-    ];
-  }, [wall, f]);
-  if (!wall || !rows) return null;
+  const row = wall?.rows[Math.min(at, wall.rows.length - 1)];
+  // without limits, whatever is wrong with the wall is in the plan already
+  if (!row && !(limits && wallError)) return null;
+  const small = unit === 'in' ? { scale: 0.0254, unit: 'in' } : { scale: 1e-3, unit: 'mm' };
   return (
-    <section>
-      {problem.frequencies_hz.length > 1 && (
-        <Choice
-          label="Frequency"
-          value={at}
-          options={problem.frequencies_hz.map((x, i) => ({ value: i, label: frequency(x) }))}
-          onChange={setAt}
-        />
+    <section className={wallOf === problem ? undefined : 'stale'}>
+      {wall && row ? (
+        <>
+          {wall.rows.length > 1 && (
+            <Choice
+              label="Frequency"
+              value={at}
+              options={wall.rows.map((x, i) => ({ value: i, label: frequency(x.frequency_hz) }))}
+              onChange={setAt}
+            />
+          )}
+          <Plot
+            title={`Loss of the flat wall at ${frequency(row.frequency_hz)}`}
+            yLabel="dB"
+            yUnit="dB"
+            xLabel="Angle of arrival (0° is straight on)"
+            x={wall.incidence_deg}
+            series={(['te', 'tm'] as const).map((p, i) => ({
+              name: p.toUpperCase(),
+              colour: `var(--series-${i + 1})`,
+              dashed: i === 1,
+              y: row.loss[p],
+              band: limits ? [row.low[p], row.high[p]] : undefined,
+            }))}
+            yRange={[0, 6]}
+            height={210}
+          />
+        </>
+      ) : (
+        <p className="bad">{sentence(wallError ?? '')}.</p>
       )}
-      <Plot
-        title={`Loss of the flat wall at ${frequency(f)}`}
-        yLabel="dB"
-        yUnit="dB"
-        xLabel="Angle of arrival (0° is straight on)"
-        x={wall.incidence_deg.data}
-        series={rows}
-        yRange={[0, 6]}
-        height={210}
-      />
+      <div className="limits">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={limits !== null}
+            onChange={(e) => setLimits(e.target.checked ? LIMITS : null)}
+          />
+          Show what manufacturing limits do
+        </label>
+        {limits && (
+          <>
+            <NumberField
+              label="Each thickness, either way"
+              value={limits.thickness_m}
+              {...small}
+              least={0}
+              onChange={(thickness_m) => setLimits({ ...limits, thickness_m })}
+            />
+            <NumberField
+              label="Each permittivity, either way"
+              value={limits.eps_r}
+              scale={0.01}
+              unit="%"
+              least={0}
+              onChange={(eps_r) => setLimits({ ...limits, eps_r })}
+            />
+            <p className="note">
+              The band holds the lowest and highest loss found among walls within these limits, with
+              every layer off by its own amount.
+            </p>
+          </>
+        )}
+      </div>
     </section>
   );
 }

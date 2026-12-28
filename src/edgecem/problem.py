@@ -88,6 +88,11 @@ class LayerSpec:
         default=None,
     )
 
+    @classmethod
+    def from_dict(cls, data: Any) -> LayerSpec:
+        """Build from JSON data; unknown or missing keys raise an error that names them."""
+        return _build(cls, data, "layer")
+
 
 @dataclass(frozen=True)
 class RadomeSpec:
