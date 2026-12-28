@@ -1,0 +1,304 @@
+/** The design on the left; what it looks like and what the planner makes of it on the right. */
+
+import { useEffect, useMemo, useState } from 'react';
+import { useStage } from '../scene/useStage';
+import { drawParts } from '../scene/parts';
+import { wavelength } from '../physics/steer';
+import { useChoices } from '../store';
+import { Choice } from '../ui/controls';
+import { fixed, frequency, sentence } from '../ui/format';
+import { Plot } from '../ui/Plot';
+import { DesignForm } from './DesignForm';
+import { type Form, type Problem, write } from './design';
+import { cancel, openRun, solve, useApp } from './state';
+
+export function DesignPage({ problem }: { problem: Problem }) {
+  return (
+    <div className="design">
+      <DesignForm problem={problem} />
+      <main>
+        <Preview problem={problem} />
+        <div className="under">
+          <Verdict />
+          <Wall problem={problem} />
+          <Share problem={problem} />
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function Preview({ problem }: { problem: Problem }) {
+  const { theme } = useChoices();
+  const { shown, planned } = useApp();
+  const { canvas, stage, error } = useStage();
+  const lam = wavelength(Math.max(...problem.frequencies_hz));
+  useEffect(() => {
+    if (!stage || !shown) return;
+    stage.setTheme(theme);
+    stage.setCases(['covered']);
+    drawParts(stage, shown, lam, problem.scan?.phi_deg[0] ?? 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new design brings new meshes
+  }, [stage, shown, theme]);
+  // turn to the new shape only when it is a different kind of thing, not while a number changes
+  const kind = `${problem.radome?.shape} ${problem.platform?.shape} ${shown !== null}`;
+  useEffect(() => {
+    stage?.look();
+  }, [stage, kind]);
+  return (
+    <div className="stage preview">
+      <canvas ref={canvas} role="img" aria-label="The design, as it would be meshed" />
+      {error && <p className="note over">{error}</p>}
+      {!planned && shown && <p className="speed">The last design that could be built.</p>}
+    </div>
+  );
+}
+
+function minutes(m: number): string {
+  if (m < 0.2) return 'a few seconds';
+  if (m < 1.5) return 'about a minute';
+  return `about ${Math.round(m)} minutes`;
+}
+
+/** Which solver does which part, as in "Array: method of moments, radome: thin sheet". */
+const solvers = (by: Record<string, string>): string =>
+  sentence(
+    Object.entries(by)
+      .map(([part, how]) => `${part}: ${how}`)
+      .join(', '),
+  );
+
+const ENDED: Record<string, string> = {
+  failed: 'failed',
+  refused: 'was refused',
+  cancelled: 'was cancelled',
+};
+
+function Verdict() {
+  const { planned, planError, faults, name, fields, runs, jobs } = useApp();
+  const [clash, setClash] = useState<string | null>(null);
+  // the newest one, which may be of an earlier design, so it is always named
+  const job = jobs.find((j) => j.state === 'running') ?? jobs[jobs.length - 1];
+  const running = job?.state === 'running';
+  const plan = planned?.plan;
+  const go = (replace: boolean): void => {
+    setClash(null);
+    void solve(replace).then(setClash);
+  };
+  return (
+    <section className="verdict-box" aria-label="Plan">
+      <div role="status">
+        {planError ? (
+          <>
+            <h2 className="bad">This cannot be planned</h2>
+            <p>{sentence(planError)}</p>
+          </>
+        ) : !plan ? (
+          <h2 className="muted">Planning</h2>
+        ) : plan.feasible && plan.chosen ? (
+          <>
+            <h2>
+              Can be solved, with an expected error of{' '}
+              {fixed(plan.chosen.expected_error_db, 1, 'dB')}
+            </h2>
+            <p>
+              {sentence(minutes(plan.chosen.estimated_minutes))} for{' '}
+              {plan.chosen.unknowns.toLocaleString('en')} unknowns and{' '}
+              {fixed(plan.chosen.memory_gb, 1, 'GB')} of memory. {solvers(plan.chosen.solvers)}.
+            </p>
+          </>
+        ) : (
+          <>
+            <h2 className="bad">Refused: no solver here can do this well enough</h2>
+            <ul>
+              {plan.alternatives.map((a) => (
+                <li key={solvers(a.solvers)}>
+                  {solvers(a.solvers)}: {a.why_not.join('; ')}.
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {plan && plan.notes.length > 0 && (
+          <ul className="note">
+            {plan.notes.map((n) => (
+              <li key={n}>{sentence(n)}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {faults.length > 0 && (
+        <p className="bad">One of the fields has a value that cannot be used. Correct it first.</p>
+      )}
+      <div className="go">
+        <div className="field wide">
+          <label htmlFor="run-name">Name of the run</label>
+          <span className="box">
+            <input
+              id="run-name"
+              type="text"
+              value={name}
+              spellCheck={false}
+              disabled={running}
+              onChange={(e) => {
+                setClash(null);
+                useApp.setState({ name: e.target.value.replace(/[^A-Za-z0-9_-]/g, '-') });
+              }}
+            />
+          </span>
+        </div>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={fields && !planned?.fields_refused}
+            disabled={!!planned?.fields_refused}
+            onChange={(e) => useApp.setState({ fields: e.target.checked })}
+          />
+          Save the wave (takes longer)
+        </label>
+        <button
+          type="button"
+          className="main"
+          disabled={!plan?.feasible || running || faults.length > 0 || !name}
+          onClick={() => go(false)}
+        >
+          Solve
+        </button>
+      </div>
+      {planned?.fields_refused && (
+        <p className="note">The wave cannot be saved: {planned.fields_refused}.</p>
+      )}
+      {clash && (
+        <p className="clash" role="alert">
+          {sentence(clash)}.{' '}
+          <button type="button" className="plain" onClick={() => go(true)}>
+            Replace it
+          </button>
+        </p>
+      )}
+      {job && (
+        <div className={`job ${job.state}`} role="status">
+          {running ? (
+            <>
+              <progress aria-label="Solving" />
+              <p>
+                {job.job}: {job.progress || 'starting'}, {Math.round(job.elapsed_s)} s
+              </p>
+              <button type="button" className="plain" onClick={() => void cancel(job.job)}>
+                Cancel
+              </button>
+            </>
+          ) : job.state === 'finished' ? (
+            <>
+              <p>
+                {job.job} finished in {Math.round(job.elapsed_s)} s.{' '}
+                {sentence(runs.find((r) => r.run_id === job.job)?.label ?? '')}.
+              </p>
+              <button type="button" className="main" onClick={() => void openRun(job.job)}>
+                Look at it
+              </button>
+            </>
+          ) : (
+            <p className="bad">
+              {job.job} {ENDED[job.state]}. {sentence(job.error ?? '')}
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Wall({ problem }: { problem: Problem }) {
+  const { wall } = useApp();
+  const [at, setAt] = useState(0);
+  const f = problem.frequencies_hz[Math.min(at, problem.frequencies_hz.length - 1)] ?? 0;
+  const rows = useMemo(() => {
+    if (!wall) return null;
+    const n = wall.incidence_deg.data.length;
+    const band = Array.from(wall.frequency_hz.data);
+    // between the two nearest rows, because the band is sampled more coarsely than f is typed
+    const k = Math.min(
+      Math.max(
+        band.findIndex((x) => x >= f),
+        1,
+      ),
+      band.length - 1,
+    );
+    const [low, high] = [band[k - 1] ?? 0, band[k] ?? 1];
+    const share = Math.min(Math.max((f - low) / (high - low), 0), 1);
+    const row = (z: ArrayLike<number>): number[] =>
+      Array.from(
+        { length: n },
+        (_, i) => (1 - share) * (z[(k - 1) * n + i] ?? NaN) + share * (z[k * n + i] ?? NaN),
+      );
+    return [
+      { name: 'TE', colour: 'var(--series-1)', y: row(wall.loss_te_db.data) },
+      { name: 'TM', colour: 'var(--series-2)', y: row(wall.loss_tm_db.data), dashed: true },
+    ];
+  }, [wall, f]);
+  if (!wall || !rows) return null;
+  return (
+    <section>
+      {problem.frequencies_hz.length > 1 && (
+        <Choice
+          label="Frequency"
+          value={at}
+          options={problem.frequencies_hz.map((x, i) => ({ value: i, label: frequency(x) }))}
+          onChange={setAt}
+        />
+      )}
+      <Plot
+        title={`Loss of the flat wall at ${frequency(f)}`}
+        yLabel="dB"
+        yUnit="dB"
+        xLabel="Angle of arrival (0° is straight on)"
+        x={wall.incidence_deg.data}
+        series={rows}
+        yRange={[0, 6]}
+        height={210}
+      />
+    </section>
+  );
+}
+
+function Share({ problem }: { problem: Problem }) {
+  const { name, fields } = useApp();
+  const [form, setForm] = useState<Form>('command');
+  const [copied, setCopied] = useState(false);
+  const text = write(form, problem, name || 'design', fields);
+  return (
+    <details className="share">
+      <summary>Use this design elsewhere</summary>
+      <div className="row">
+        <Choice
+          hideLabel
+          label="Form"
+          value={form}
+          options={[
+            { value: 'command', label: 'Command line' },
+            { value: 'python', label: 'Python' },
+            { value: 'json', label: 'JSON' },
+          ]}
+          onChange={(value) => {
+            setForm(value);
+            setCopied(false);
+          }}
+        />
+        <button
+          type="button"
+          className="plain"
+          onClick={() => {
+            navigator.clipboard.writeText(text).then(
+              () => setCopied(true),
+              () => setCopied(false),
+            );
+          }}
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre tabIndex={0}>{text}</pre>
+    </details>
+  );
+}

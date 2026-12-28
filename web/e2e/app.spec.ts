@@ -1,0 +1,143 @@
+/** Starts `edgecem ui` and uses it as a person would. EDGECEM names the command to test. */
+
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, type Page, test } from '@playwright/test';
+
+const command = process.env.EDGECEM ?? 'edgecem';
+const solving = 180_000; // a small case takes seconds here; test machines are slower
+let server: ChildProcess;
+let url = '';
+let folder = '';
+
+test.describe.configure({ mode: 'serial' });
+
+test.beforeAll(async () => {
+  folder = mkdtempSync(join(tmpdir(), 'edgecem-ui-'));
+  server = spawn(command, ['ui', '--no-browser', '--workspace', folder]);
+  url = await new Promise<string>((found, failed) => {
+    let out = '';
+    server.stdout?.on('data', (part) => {
+      out += String(part);
+      if (out.includes('\n')) found((JSON.parse(out.split('\n')[0] ?? '') as { url: string }).url);
+    });
+    server.on('exit', (code) => failed(new Error(`edgecem ui ended with code ${code}`)));
+  });
+});
+
+test.afterAll(() => {
+  server.kill('SIGINT');
+  rmSync(folder, { recursive: true, force: true });
+});
+
+async function open(page: Page): Promise<string[]> {
+  const faults: string[] = [];
+  const home = new URL(url).origin;
+  page.on('pageerror', (e) => faults.push(`error: ${e.message}`));
+  page.on('console', (m) => m.type() === 'error' && faults.push(`console: ${m.text()}`));
+  page.on('request', (r) => {
+    if (!r.url().startsWith(home) && !/^(data|blob):/.test(r.url())) faults.push(r.url());
+  });
+  await page.goto(url);
+  await expect(page.getByRole('heading', { name: /Can be solved/ })).toBeVisible();
+  return faults;
+}
+
+const verdict = (page: Page) => page.getByRole('region', { name: 'Plan' });
+const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
+
+test('without the token the page says how to get in', async ({ page }) => {
+  await page.goto(new URL(url).origin);
+  await expect(page.getByRole('alert')).toContainText('edgecem ui');
+});
+
+test('the token does not stay in the address, and a reload still works', async ({ page }) => {
+  await open(page);
+  expect(page.url()).not.toContain('#');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: /Can be solved/ })).toBeVisible();
+});
+
+test('the plan follows what is typed, and wrong text stops a solve', async ({ page }) => {
+  const faults = await open(page);
+  const solve = page.getByRole('button', { name: 'Solve' });
+  await field(page, 'Largest error to accept').fill('0.1');
+  await expect(verdict(page)).toContainText('Refused');
+  await expect(verdict(page)).toContainText('above the goal of 0.1 dB');
+  await expect(solve).toBeDisabled();
+  await field(page, 'Largest error to accept').fill('1.5');
+  await expect(verdict(page)).toContainText('Can be solved');
+  await expect(solve).toBeEnabled();
+  await field(page, 'Thickness of layer 1').fill('0,9');
+  await expect(page.getByText('Type a number')).toBeVisible();
+  await expect(solve).toBeDisabled();
+  // the wrong text goes away together with the field that holds it
+  await page.getByRole('group', { name: 'Shape' }).first().getByText('None').click();
+  await expect(solve).toBeEnabled();
+  expect(faults).toEqual([]);
+});
+
+test('units change what is shown and not the design', async ({ page }) => {
+  await open(page);
+  await expect(field(page, 'Radius').first()).toHaveValue('75');
+  await page.getByText('inches').click();
+  await expect(field(page, 'Radius').first()).toHaveValue('2.95276');
+  await field(page, 'Radius').first().fill('3');
+  await page.getByText('mm', { exact: true }).first().click();
+  await expect(field(page, 'Radius').first()).toHaveValue('76.2');
+});
+
+test('solve, look, save, and solve again under another name', async ({ page }) => {
+  test.setTimeout(3 * solving);
+  const faults = await open(page);
+  await page.getByText('Nothing', { exact: true }).click();
+  await field(page, 'Elements along x').fill('2');
+  await field(page, 'Elements along y').fill('2');
+  await expect(verdict(page)).toContainText('expected error of 0.8 dB');
+  await page.getByRole('button', { name: 'Solve' }).click();
+  await expect(verdict(page)).toContainText('design-1 finished', { timeout: solving });
+  await expect(verdict(page)).toContainText('within 0.8 dB');
+
+  await field(page, 'Elements along x').fill('3');
+  await expect(field(page, 'Name of the run')).toHaveValue('design-2');
+  await field(page, 'Name of the run').fill('design-1');
+  await expect(verdict(page)).toContainText('Can be solved');
+  await page.getByRole('button', { name: 'Solve' }).click();
+  await expect(page.getByRole('alert')).toContainText('already something named');
+
+  await page.getByRole('button', { name: 'Look at it' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('design-1');
+  await expect(page.locator('.trust')).toContainText('within 0.8 dB');
+  const saved = page.waitForEvent('download', { timeout: 60_000 });
+  await page.getByRole('button', { name: 'Save as one page' }).click();
+  expect((await saved).suggestedFilename()).toBe('design-1.html');
+  await page.getByRole('button', { name: 'Edit a copy' }).click();
+  await expect(field(page, 'Elements along x')).toHaveValue('2');
+  expect(faults.filter((f) => !f.includes('409'))).toEqual([]);
+});
+
+test('a run made from the command line appears, and one in progress can be cancelled', async ({
+  page,
+}) => {
+  test.setTimeout(3 * solving);
+  await open(page);
+  await page.getByText('Use this design elsewhere').click();
+  await page.getByText('JSON', { exact: true }).click();
+  const problem = JSON.parse(await page.locator('.share pre').innerText()) as object;
+  const small = { ...problem, platform: null, radome: null };
+  const reply = execFileSync(command, ['run', '-', '--out', join(folder, 'by-agent')], {
+    input: JSON.stringify(small),
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  expect((JSON.parse(String(reply)) as { status: string }).status).toBe('ok');
+  await page.getByRole('button', { name: 'Runs' }).click();
+  await expect(page.getByRole('row', { name: /by-agent/ })).toContainText('Checks passed');
+
+  await page.getByRole('button', { name: 'Design' }).click();
+  await field(page, 'Name of the run').fill('long');
+  await page.getByRole('button', { name: 'Solve' }).click();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(verdict(page)).toContainText('long was cancelled', { timeout: 30_000 });
+});

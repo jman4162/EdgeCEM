@@ -1,0 +1,127 @@
+/** Fields that hold what a person types until it makes sense, and say so when it does not. */
+
+import { useEffect, useId, useState } from 'react';
+import { parse, parseList, show } from './design';
+import { fault as report } from './state';
+
+interface TextProps {
+  label: string;
+  /** What to show when nobody is typing. */
+  shown: string;
+  /** Takes the text, or returns what is wrong with it. */
+  take: (text: string) => string | null;
+  unit?: string;
+  hideLabel?: boolean;
+  wide?: boolean;
+}
+
+export function TextField({ label, shown, take, unit, hideLabel, wide }: TextProps) {
+  const id = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [fault, setFault] = useState<string | null>(null);
+  useEffect(() => {
+    report(id, fault !== null);
+    return () => report(id, false);
+  }, [id, fault]);
+  return (
+    <div className={wide ? 'field wide' : 'field'}>
+      <label htmlFor={id} className={hideLabel ? 'unseen' : undefined}>
+        {label}
+      </label>
+      <span className="box">
+        <input
+          id={id}
+          type="text"
+          inputMode={wide ? undefined : 'decimal'}
+          autoComplete="off"
+          spellCheck={false}
+          value={draft ?? shown}
+          aria-invalid={fault !== null}
+          aria-describedby={fault ? `${id}-fault` : undefined}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setFault(take(e.target.value));
+          }}
+          onBlur={() => {
+            // keep wrong text on screen with its reason; right text gets its tidy form
+            if (fault === null) setDraft(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape') return;
+            setDraft(null);
+            setFault(null);
+          }}
+        />
+        {unit && <span className="unit">{unit}</span>}
+      </span>
+      {fault && (
+        <span className="fault" id={`${id}-fault`}>
+          {fault}
+        </span>
+      )}
+    </div>
+  );
+}
+
+interface NumberProps {
+  label: string;
+  value: number;
+  /** How much one shown unit is in the stored unit. */
+  scale?: number;
+  unit?: string;
+  least?: number;
+  above?: number;
+  whole?: boolean;
+  hideLabel?: boolean;
+  onChange: (value: number) => void;
+}
+
+export function NumberField(props: NumberProps) {
+  const { value, scale = 1, least, above, whole, onChange } = props;
+  return (
+    <TextField
+      label={props.label}
+      shown={show(value / scale)}
+      unit={props.unit}
+      hideLabel={props.hideLabel}
+      take={(text) => {
+        const typed = parse(text);
+        if (typed === null) return 'Type a number';
+        if (whole && !Number.isInteger(typed)) return 'Type a whole number';
+        if (least !== undefined && typed < least) return `At least ${least}`;
+        if (above !== undefined && typed <= above) return `More than ${above}`;
+        // rounding to 12 digits keeps 1.5 mm from becoming 0.0015000000000000002 m
+        onChange(+(typed * scale).toPrecision(12));
+        return null;
+      }}
+    />
+  );
+}
+
+export function ListField(props: {
+  label: string;
+  values: number[];
+  scale?: number;
+  unit: string;
+  check: (value: number) => string | null;
+  onChange: (values: number[]) => void;
+}) {
+  const { scale = 1 } = props;
+  return (
+    <TextField
+      wide
+      label={props.label}
+      shown={props.values.map((v) => show(v / scale)).join(', ')}
+      unit={props.unit}
+      take={(text) => {
+        const typed = parseList(text);
+        if (!typed) return 'Type numbers with commas between them';
+        const fault = typed.map(props.check).find((f) => f !== null);
+        if (fault) return fault;
+        if (new Set(typed).size < typed.length) return 'The same number is there twice';
+        props.onChange(typed.map((v) => +(v * scale).toPrecision(12)));
+        return null;
+      }}
+    />
+  );
+}

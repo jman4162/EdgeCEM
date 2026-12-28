@@ -1,6 +1,7 @@
 import { Component, StrictMode, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { LocalApp } from './app/LocalApp';
 import { load } from './data/decode';
 import type { Payload } from './data/types';
 import './style.css';
@@ -32,6 +33,16 @@ async function start(): Promise<void> {
     const payload = JSON.parse(slot?.textContent ?? 'null') as Payload | null;
     if (!payload) {
       throw new Error('It was built without any. Use "edgecem report" to make a page for a run.');
+    }
+    if (payload.kind === 'edgecem-app') {
+      root.render(
+        <StrictMode>
+          <Guard>
+            <LocalApp />
+          </Guard>
+        </StrictMode>,
+      );
+      return;
     }
     const loaded = await load(payload);
     slot?.remove(); // megabytes of text that nothing needs any more

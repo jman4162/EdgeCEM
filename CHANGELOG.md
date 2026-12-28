@@ -14,6 +14,8 @@
 - `edgecem report` writes a run as one HTML file that opens offline: the wave, pattern, wall, scan and
   evidence, with live steering. The MCP tool `edgecem_report` does the same.
 - `edgecem explore` writes a page of 48 radomes solved in advance, for people new to radomes.
+- `edgecem ui`, a local app: edit a design and see its geometry, wall loss and plan as you type, solve in the
+  background, open any run in the folder, and copy the design as a file, a command or Python.
 - `summary.json` records package versions and a hash of the problem. Numbers that are not finite are
   written as null, which JSON allows, instead of NaN.
 

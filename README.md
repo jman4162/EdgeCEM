@@ -42,6 +42,7 @@ pip install edgecem            # solver, planner, Touchstone and file export
 pip install "edgecem[cad]"     # STEP, IGES, BREP and STL import (gmsh, which is GPL)
 pip install "edgecem[mcp]"     # server for AI agents
 pip install "edgecem[plot]"    # pictures of a run
+pip install "edgecem[ui]"      # the local app
 ```
 
 Python 3.11 or later on Linux or macOS. The first run compiles the kernels, which took eight
@@ -171,6 +172,21 @@ radome wall and inside solid bodies.
 Every picture carries the run's label: whether its checks passed, the expected error, and which parts
 are approximate. The `pattern` view can steer to any angle, and `wall` colours the radome by angle of
 incidence, loss or phase. The run folder also holds `view.json` and raw arrays for other viewers.
+
+## Design a radome in the local app
+
+```bash
+edgecem ui --workspace radomes     # needs edgecem[ui]; opens a browser
+```
+
+Change the antenna, the layers and shape of the radome, or what it is mounted on, and the page shows the
+geometry, the loss of the flat wall, and the planner's verdict: which solvers it would use, the error to expect
+and the time it takes, or why it refuses. Lengths can be in millimetres, inches or wavelengths. Solve runs in
+the background and can be cancelled. The list of runs includes those that an agent or the command line put in
+the same folder. Every design can be copied as a problem file, a command or Python.
+
+The app answers this computer only. It listens on 127.0.0.1, checks the address each request was sent to,
+and needs the key in the address that it prints when it starts.
 
 ## Look at a run in a browser
 

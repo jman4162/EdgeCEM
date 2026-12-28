@@ -8,6 +8,7 @@ refuses the problem, 4 the run finished but a check failed, so do not rely on it
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import traceback
@@ -36,7 +37,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         from edgecem.ui.server import serve as serve_app
 
         try:
-            serve_app(args.workspace, args.port, not args.no_browser)
+            with contextlib.suppress(KeyboardInterrupt):  # how a person stops it
+                serve_app(args.workspace, args.port, not args.no_browser)
         except (ImportError, OSError) as error:
             _say(f"error: {error}")
             return BROKEN

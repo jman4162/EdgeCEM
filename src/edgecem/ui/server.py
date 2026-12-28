@@ -185,7 +185,7 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
         Route("/api/runs/{run_id}/report", api(report)),
         Route(
             "/api/runs/{run_id}/cancel",
-            api(lambda run_id, data: runs.jobs.cancel(run_id)),
+            api(lambda run_id, **_: runs.jobs.cancel(run_id)),
             methods=["POST"],
         ),
     ]

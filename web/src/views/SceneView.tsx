@@ -4,7 +4,7 @@ import { useEffect, useMemo } from 'react';
 import type { Case, Plane, View } from '../data/types';
 import { read } from '../physics/beam';
 import { gradient } from '../physics/colour';
-import { crossSection, faces, type Surface, type Vec3 } from '../physics/section';
+import { drawParts, surface } from '../scene/parts';
 import { percentile, planeBeam, radians, wavelength } from '../physics/steer';
 import { useStage } from '../scene/useStage';
 import type { Show } from '../store';
@@ -14,11 +14,6 @@ import { BeamSlider, caseName, RunChoices, useSelection } from './shared';
 
 const WALLS = { incidence: 'incidence_deg', loss: 'loss_db', phase: 'phase_deg' } as const;
 const FAINT = 0.01; // of the strongest power density, as in src/edgecem/render.py
-
-const surface = (m: {
-  vertices: { data: ArrayLike<number> };
-  triangles: { data: ArrayLike<number> };
-}) => ({ vertices: m.vertices.data, triangles: m.triangles.data }) satisfies Surface;
 
 export function SceneView({ view }: { view: View }) {
   const { c, at, phi, cases, shown } = useSelection(view);
@@ -53,29 +48,7 @@ export function SceneView({ view }: { view: View }) {
 
   useEffect(() => {
     if (!stage) return;
-    const u: Vec3 = [Math.cos(radians(phi)), Math.sin(radians(phi)), 0];
-    const { array, radome, platform } = view.meshes;
-    const points = (radome ?? array).vertices.data;
-    let reach = 0;
-    for (let i = 0; i < points.length; i++) reach = Math.max(reach, Math.abs(points[i] ?? 0));
-    const window = frame
-      ? { a: frame.a.data, b: frame.b.data }
-      : { a: [-1.6 * reach, 1.6 * reach], b: [-0.9 * reach, 1.7 * reach] };
-    stage.setFrame(lam, phi, window);
-    stage.setSolid('array', surface(array), 'metal');
-    if (platform) stage.setSolid('platform', surface(platform), 'body');
-    if (radome) {
-      const edges = faces(radome.layers.map((x) => x.thickness_m));
-      stage.setRadome(
-        surface(radome),
-        crossSection(surface(radome), u),
-        radome.layers.map((x, i) => ({
-          inner: edges[i] ?? 0,
-          outer: edges[i + 1] ?? 0,
-          eps_r: x.eps_r,
-        })),
-      );
-    }
+    drawParts(stage, view.meshes, lam, phi, frame && { a: frame.a.data, b: frame.b.data });
     stage.look();
   }, [stage, view, frame, lam, phi, c.theme]);
 

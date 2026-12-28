@@ -138,6 +138,21 @@ walls that reflect strongly. Those designs carry the planner's reason, the statu
 1.5 dB, the most measured for a quarter-wave shell rounded up. Run it again after a change to the radome model;
 `--check` solves two of the designs and compares.
 
+## Local app
+
+`edgecem ui` starts `edgecem.ui.server`, which serves the same page with another payload. The page then asks
+the server for plans and runs. The server adds no physics: it calls the planner, `bundle.wall_loss` and the job
+manager, and uses the same rules for files as the MCP server (`edgecem.workspace`).
+
+- The socket listens on 127.0.0.1. A request with any other Host header is refused, so that a web page
+  elsewhere cannot reach the app by pointing its own name at this computer. Calls under `/api` need the
+  token of the session in a header. The browser gets it in the part of the address after `#`, which is never
+  sent, and keeps it for the tab. There are no CORS headers.
+- The design in the page is the problem file, in metres. Units change only how numbers are shown.
+- Each edit clears the old verdict before the planner is asked again, and only the answer to the newest
+  edit is used. Solve is off while there is no verdict, or while a field holds text that is not a usable number.
+- A run is replaced only after the person agrees. The server answers 409 otherwise.
+
 ## Background runs
 
 A job is `edgecem run` in its own process, so that it can be stopped and its memory is freed. It ends
