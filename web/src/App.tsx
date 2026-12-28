@@ -3,6 +3,8 @@ import type { Loaded } from './data/decode';
 import type { Run } from './data/types';
 import { Explore } from './explore/Explore';
 import { type Tab, useChoices } from './store';
+import { unchecked } from './physics/steer';
+import { degrees } from './ui/format';
 import { Trust } from './ui/Trust';
 import { EvidenceView } from './views/EvidenceView';
 import { PatternView } from './views/PatternView';
@@ -61,12 +63,21 @@ export function App({ run, explore }: Loaded) {
 }
 
 function Engineer({ run }: { run: Run }) {
-  const { tab, set } = useChoices();
+  const { tab, theta, set } = useChoices();
   const { view, summary } = run;
+  const steers = tab === 'scene' || tab === 'pattern';
+  const range = steers ? unchecked(view.scan.theta_deg, theta) : null;
+  const beyond =
+    range &&
+    `Nobody checked a beam at ${degrees(theta)}: this run scanned ${
+      range[0] === range[1]
+        ? `only ${degrees(range[0])}`
+        : range.map((x) => degrees(x)).join(' to ')
+    }. For the beams it scanned:`;
   const tabs = TABS.filter((t) => t.id !== 'wall' || view.wall);
   return (
     <>
-      <Trust of={view} />
+      <Trust of={view} beyond={beyond} />
       <div className="engineer">
         <nav aria-label="Views" className="views">
           {tabs.map((t) => (

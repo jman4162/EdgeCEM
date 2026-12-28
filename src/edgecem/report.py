@@ -84,12 +84,13 @@ def payload(folder: str | Path, explore: bool = True) -> dict[str, Any]:
     """
     folder = Path(folder)
     view = load_view(folder)
-    run = {
-        "name": folder.resolve().name,
-        "view": view,
-        "summary": _json(folder / "summary.json"),
-        "problem": _json(folder / "problem.json"),
-    }
+    problem, summary = (_json(folder / f"{name}.json") for name in ("problem", "summary"))
+    if summary is not None:
+        summary.pop("files", None)
+    run = {"name": folder.resolve().name, "view": view, "summary": summary, "problem": problem}
+    body = (problem or {}).get("platform") or {}
+    if body.get("path"):  # a page is sent to others, who need not know where files are kept
+        run = _renamed(run, body["path"], Path(body["path"]).name)
     pack = Pack()
     out = {
         "kind": "edgecem-payload",
@@ -176,6 +177,15 @@ def embed(page: str, data: dict[str, Any] | None) -> str:
     meta = f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
     page = page.replace("<head>", f"<head>\n{meta}", 1)
     return _SLOT.sub(lambda slot: slot[1] + text + slot[2], page)
+
+
+def _renamed(node: Any, old: str, new: str) -> Any:
+    """Copy of nested data with ``old`` replaced in every string."""
+    if isinstance(node, dict):
+        return {k: _renamed(v, old, new) for k, v in node.items()}
+    if isinstance(node, (list, tuple)):
+        return [_renamed(v, old, new) for v in node]
+    return node.replace(old, new) if isinstance(node, str) else node
 
 
 def _json(path: Path) -> Any:

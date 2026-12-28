@@ -55,7 +55,7 @@ export function Heat(props: HeatProps) {
   const py = (v: number): number => PAD.top + h - ((v - y0) / (y1 - y0)) * h;
   const index = (share: number, n: number): number =>
     Math.min(Math.max(Math.round(share * (n - 1)), 0), n - 1);
-  const under = (e: React.PointerEvent): { i: number; j: number } => {
+  const under = (e: React.MouseEvent): { i: number; j: number } => {
     const box = e.currentTarget.getBoundingClientRect();
     return {
       i: index((e.clientX - box.left - PAD.left) / w, x.length),
@@ -96,7 +96,10 @@ export function Heat(props: HeatProps) {
           className="pickable"
           onPointerMove={(e) => setNear(under(e))}
           onPointerLeave={() => setNear(null)}
-          onClick={() => near && props.onChoose(x[near.i] ?? 0, y[near.j] ?? 0)}
+          onClick={(e) => {
+            const to = under(e); // a tap sends no move before it
+            props.onChoose(x[to.i] ?? 0, y[to.j] ?? 0);
+          }}
           onKeyDown={(e) => {
             const by = {
               ArrowRight: [1, 0],

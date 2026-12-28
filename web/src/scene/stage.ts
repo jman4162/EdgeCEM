@@ -51,7 +51,10 @@ export class Stage {
   private readonly controls: OrbitControls;
   private readonly world = new THREE.Group(); // in wavelengths
   private readonly observer: ResizeObserver;
-  private readonly slices = new Map<Case, { mesh: THREE.Mesh; data: Float32Array }>();
+  private readonly slices = new Map<
+    Case,
+    { mesh: THREE.Mesh; data: Float32Array; place: string }
+  >();
   private readonly named = new Map<string, THREE.Object3D>();
   private readonly disposables = new Map<string, { dispose: () => void }[]>();
   private theme: Theme = 'light';
@@ -158,7 +161,12 @@ export class Stage {
     let slice = this.slices.get(name);
     const old = slice?.mesh.material as THREE.ShaderMaterial | undefined;
     const known = old?.uniforms.field?.value as THREE.DataTexture | undefined;
-    const fits = known?.image.width === field.columns && known.image.height === field.rows;
+    const ends = [window.a, window.b].flatMap((x) => [x[0], x[x.length - 1]]);
+    const place = [...this.along.toArray(), ...ends].join();
+    const fits =
+      slice?.place === place &&
+      known?.image.width === field.columns &&
+      known.image.height === field.rows;
     if (!slice || !fits) {
       this.dropSlice(name);
       const data = pixels(field);
@@ -189,7 +197,7 @@ export class Stage {
       const mesh = new THREE.Mesh(this.quad(window), material);
       mesh.layers.set(LAYER[name]);
       this.world.add(mesh);
-      slice = { mesh, data };
+      slice = { mesh, data, place };
       this.slices.set(name, slice);
     } else {
       pixels(field, slice.data);

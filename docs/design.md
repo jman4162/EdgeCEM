@@ -107,9 +107,11 @@ refuses a view without them, one whose `summary.json` is from another run, and o
 outside its folder. A viewer needs no solver: it adds up ports with the steering weights given under
 `convention`.
 
-At most 64 beams get wall maps and near fields, since each can take megabytes. Asking for near fields
-of more, or in a plane over 40 wavelengths wide, is refused before solving; wall maps are left out,
-and the view says so.
+At most 64 beams get wall maps, since each can take megabytes; a longer scan has none, and the view says
+so. Near fields are saved per offset of the elements along the plane, at most 64 in one plane and 512 in
+one run. A run that needs more, or a plane over 40 wavelengths wide, is refused before solving.
+
+A new run into the same folder removes the earlier `report.html`, which would show the old problem.
 
 ## Viewer
 
@@ -121,6 +123,9 @@ of a run inside a copy of that page.
   `edgecem.render` does. `web/test/` compares the two to 1e-5 of the peak.
 - Labels come first: the page refuses a result without status, label, expected error and failed checks,
   and shows the label above every view. There is no way to hide it.
+- Any beam can be steered to, but the planner checked only the scanned angles. Outside them the page and
+  `edgecem render` say that nobody checked this beam, and mark it like a suspect result.
+- The page leaves out the paths of the files a run wrote and the folder of an imported platform.
 - Cells without a trustworthy field have no value in the file, so the page cannot draw one.
 - Near fields and the patterns over the whole sphere are rounded to 16 bits. The cuts, from which gains
   are read, are exact.

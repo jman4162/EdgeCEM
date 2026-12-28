@@ -1,7 +1,15 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { load } from '../src/data/decode';
 import type { FrequencyData, Plane } from '../src/data/types';
-import { cutGain, patternGain, percentile, planeBeam, wavelength } from '../src/physics/steer';
+import {
+  cutGain,
+  patternGain,
+  percentile,
+  planeBeam,
+  unchecked,
+  wavelength,
+} from '../src/physics/steer';
+import { ordered } from '../src/views/ScanView';
 import { fixture } from './fixture';
 
 const { payload, expected } = fixture();
@@ -96,4 +104,21 @@ it('sends the crests outward as time passes', () => {
 it('ignores missing values in percentiles', () => {
   expect(percentile(Float32Array.of(NaN, 1, 2, 3, 4, NaN), 0.5)).toBe(3);
   expect(percentile(Float32Array.of(NaN), 0.5)).toBe(0);
+});
+
+describe('beams of a scan', () => {
+  it('outside the scanned angles count as unchecked', () => {
+    expect(unchecked([30, 0], 12)).toBeNull();
+    expect(unchecked([30, 0], 30)).toBeNull();
+    expect(unchecked([30, 0], 31)).toEqual([0, 30]);
+    expect(unchecked([30, 0], -5)).toEqual([0, 30]);
+    expect(unchecked([0], 1)).toEqual([0, 0]);
+  });
+
+  it('are plotted by angle, whatever order the problem has', () => {
+    const rows = [0, 30, -30].map((theta_deg) => ({ theta_deg }));
+    expect(ordered(rows).map((r) => r.theta_deg)).toEqual([-30, 0, 30]);
+    expect(rows[0]?.theta_deg).toBe(0);
+    expect(ordered(undefined)).toEqual([]);
+  });
 });

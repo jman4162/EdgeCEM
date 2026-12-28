@@ -71,6 +71,12 @@ function gain(theta: Float64Array, phi: Float64Array): Float64Array {
   return out;
 }
 
+/** The scanned range in degrees if `theta` lies outside it, where nothing was checked. */
+export function unchecked(scanned: number[], theta: number): [number, number] | null {
+  const [low, high] = [Math.min(...scanned), Math.max(...scanned)];
+  return theta < low - 1e-9 || theta > high + 1e-9 ? [low, high] : null;
+}
+
 export function cutGain(
   pattern: Pattern,
   cut: Cut,

@@ -5,13 +5,18 @@ import { Plot, type Series } from '../ui/Plot';
 import { degrees } from '../ui/format';
 import { RunChoices, useSelection } from './shared';
 
+/** By angle: a problem may list its beams in any order. */
+export function ordered<T extends { theta_deg: number }>(rows: T[] | undefined): T[] {
+  return [...(rows ?? [])].sort((a, b) => a.theta_deg - b.theta_deg);
+}
+
 export function ScanView({ view, summary }: { view: View; summary: Summary }) {
   const { c, phi } = useSelection(view);
   const result = summary.results[Math.min(c.frequency, summary.results.length - 1)];
-  const scan = result?.scans.find((s) => s.phi_deg === phi)?.scan ?? [];
+  const scan = ordered(result?.scans.find((s) => s.phi_deg === phi)?.scan);
   const effect = result?.radome_effect?.find((s) => s.phi_deg === phi);
   const x = scan.map((r) => r.theta_deg);
-  const rows = effect?.scan ?? [];
+  const rows = ordered(effect?.scan);
   const common = {
     x,
     xLabel: 'Commanded beam direction',

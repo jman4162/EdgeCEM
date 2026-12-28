@@ -53,15 +53,16 @@ def render(
     path = path if out is None else Path(out)
     if path.suffix.lower() != ".png":
         raise ValueError(f"pictures are PNG files; {path.name!r} does not end in .png")
-    figure.savefig(path, dpi=150, metadata={"Description": data["label"], "Software": "EdgeCEM"})
+    label, checked = _label(data, theta)
+    figure.savefig(path, dpi=150, metadata={"Description": label, "Software": "EdgeCEM"})
     return {
         "file": str(path),
         "view": view,
         "theta_deg": theta,
         "phi_deg": phi,
         "frequency_hz": frequency,
-        "status": data["status"],
-        "label": data["label"],
+        "status": data["status"] if checked else "suspect",
+        "label": label,
         "expected_error_db": data["expected_error_db"],
         "failed_checks": data["failed_checks"],
         "notes": data["notes"],
@@ -122,11 +123,9 @@ def _draw(
         beam = _draw_wall(figure, data, at, theta_deg, phi_deg, quantity)
     else:
         beam = _draw_plane(figure, data, at, theta_deg, phi_deg, view)
-    good = data["status"] == "ok"
+    label, good = _label(data, beam[0])
     title = f"{at['frequency_hz'] / 1e9:g} GHz, steered to theta {beam[0]:g}, phi {beam[1]:g} deg"
-    label = textwrap.fill(
-        data["label"], 12 * size[0], break_long_words=False, break_on_hyphens=False
-    )
+    label = textwrap.fill(label, 12 * size[0], break_long_words=False, break_on_hyphens=False)
     figure.suptitle(title, x=0.01, ha="left", color=_INK, fontsize=12, fontweight="bold")
     figure.supxlabel(
         label,
@@ -137,6 +136,17 @@ def _draw(
         bbox=None if good else {"facecolor": _CRITICAL, "edgecolor": "none", "pad": 5},
     )
     return figure, (*beam, float(at["frequency_hz"]))
+
+
+def _label(data: dict[str, Any], theta: float) -> tuple[str, bool]:
+    """What to say next to a beam at ``theta``, and whether it can be relied on."""
+    scanned = data["scan"]["theta_deg"]
+    low, high = min(scanned), max(scanned)
+    if low - 1e-9 <= theta <= high + 1e-9:
+        return data["label"], data["status"] == "ok"
+    span = f"only {low:g}" if low == high else f"{low:g} to {high:g}"
+    beyond = f"NOT CHECKED at theta {theta:g}: this run scanned {span} degrees"
+    return f"{beyond}. For the beams it scanned: {data['label']}", False
 
 
 def _frequency(data: dict[str, Any], wanted: float | None) -> dict[str, Any]:

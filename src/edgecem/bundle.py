@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from edgecem.planner import Outcome
 
 VERSION = 1
+MAX_FIELDS = 512  # near fields in one run; each takes up to a megabyte and a second or more
 MAX_BEAMS = 64  # beams with their own wall map; each can take a megabyte
 _WEAK = 1e-12  # share of the peak power density below which a field component is left out
 _NAME = "view.json"
@@ -101,8 +102,11 @@ class _Blob:
 
 
 def clear_view(folder: Path) -> None:
-    """Remove the view of an earlier run, and nothing that this package did not write."""
+    """Remove the view and report of an earlier run, and nothing that others wrote."""
     (folder / _NAME).unlink(missing_ok=True)
+    page = folder / "report.html"
+    if page.is_file() and b'"kind":"edgecem-payload"' in page.read_bytes():
+        page.unlink()
     inner = folder / _FOLDER
     if inner.is_symlink():
         raise ValueError(f"{inner} is a link; the view must be stored in the run folder itself")
@@ -213,9 +217,16 @@ def check_fields(work: Any) -> None:
     ``work`` is an :class:`edgecem.planner.Plan`.
     """
     p, geometry = work.problem, work.geometry
-    for phi in p.scan.phi_deg:
+    fields = 0
+    for phi in dict.fromkeys(p.scan.phi_deg):
         default_extent(_framed(geometry), max(p.frequencies_hz), phi)
-        element_offsets(geometry.array.positions, phi)
+        fields += len(element_offsets(geometry.array.positions, phi)[0])
+    fields *= len(p.frequencies_hz) * (1 if geometry.radome is None else 2)
+    if fields > MAX_FIELDS:
+        raise ValueError(
+            f"near fields for every plane and frequency of this problem take {fields} fields, and "
+            f"the limit is {MAX_FIELDS}; scan fewer phi planes or frequencies"
+        )
     if geometry.platform is not None:
         check_solids(geometry.platform.closed_parts())
 

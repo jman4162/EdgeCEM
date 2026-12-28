@@ -106,7 +106,7 @@ export function Plot(props: PlotProps) {
     }
     return best;
   };
-  const under = (e: React.PointerEvent<SVGSVGElement>): number => {
+  const under = (e: React.MouseEvent<SVGSVGElement>): number => {
     const box = e.currentTarget.getBoundingClientRect();
     return closest(x0 + ((e.clientX - box.left - PAD.left) / w) * (x1 - x0));
   };
@@ -149,7 +149,7 @@ export function Plot(props: PlotProps) {
         tabIndex={0}
         onPointerMove={(e) => setNear(under(e))}
         onPointerLeave={() => setNear(null)}
-        onClick={() => nearX !== null && onPick?.(nearX)}
+        onClick={(e) => onPick?.(x[under(e)] ?? 0)} // a tap sends no move before it
         onBlur={() => setNear(null)}
         onKeyDown={(e) => {
           const by = { ArrowRight: 1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[e.key];

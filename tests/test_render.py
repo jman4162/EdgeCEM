@@ -107,6 +107,18 @@ def test_pattern_can_steer_where_no_beam_was_scanned(saved, outcome):
     assert y[np.argmin(abs(x + 17))] == pytest.approx(want, abs=1e-3)
 
 
+@pytest.mark.parametrize("view", ["wave", "magnitude", "pattern"])
+def test_a_beam_outside_the_scan_is_marked_as_unchecked(saved, tmp_path, view):
+    """The planner looked at the scanned angles only, so its label covers no others."""
+    made = render(saved, view, out=tmp_path / "a.png", theta_deg=70)
+    assert made["status"] == "suspect"
+    assert made["label"].startswith("NOT CHECKED at theta 70: this run scanned 0 to 25 degrees")
+    assert "NOT CHECKED" in words(draw(load_view(saved), view, theta_deg=70))
+    inside = render(saved, view, out=tmp_path / "b.png", theta_deg=12)
+    assert inside["status"] == "ok"
+    assert "NOT CHECKED" not in inside["label"]
+
+
 @pytest.mark.parametrize(
     ("options", "message"),
     [

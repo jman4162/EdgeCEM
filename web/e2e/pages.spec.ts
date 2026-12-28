@@ -59,6 +59,51 @@ test('a run opens offline and every view draws something', async ({ page }) => {
   expect(faults).toEqual([]);
 });
 
+test('the wave lies in the plane that was chosen', async ({ page, context }) => {
+  const picture = async (p: Page, first: 'Scene' | 'Pattern'): Promise<Buffer> => {
+    await open(p, 'run');
+    // the strength of the field does not depend on when the picture is taken
+    await p.getByText('Field strength', { exact: true }).click();
+    await tab(p, first).click();
+    await p.getByText('phi 90').click();
+    await tab(p, 'Scene').click();
+    await p.waitForTimeout(1500);
+    return p.locator('.stage canvas').screenshot();
+  };
+  // turned while it is on screen, and drawn for the first time after the choice
+  const turned = await picture(page, 'Scene');
+  const fresh = await picture(await context.newPage(), 'Pattern');
+  expect(turned.equals(fresh)).toBe(true);
+});
+
+test('a beam that was not scanned is marked in the views that steer', async ({ page }) => {
+  await open(page, 'run');
+  await expect(page.locator('.trust')).not.toContainText('Nobody checked');
+  await page.getByRole('slider', { name: 'Steer the beam' }).fill('60');
+  await expect(page.getByRole('alert')).toContainText(
+    'Nobody checked a beam at 60\u00b0: this run scanned 0\u00b0 to 25\u00b0',
+  );
+  await tab(page, 'Pattern').click();
+  await expect(page.getByRole('alert')).toContainText('Nobody checked');
+  await tab(page, 'Scan').click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('a tap on a plot steers the beam', async ({ browser }) => {
+  const context = await browser.newContext({
+    hasTouch: true,
+    viewport: { width: 1024, height: 768 },
+  });
+  const page = await context.newPage();
+  await open(page, 'run');
+  await tab(page, 'Pattern').click();
+  const plot = page.locator('.plot svg.pickable');
+  const box = (await plot.boundingBox())!;
+  await plot.tap({ position: { x: 0.6 * box.width, y: 0.5 * box.height } });
+  await expect(page.getByRole('slider', { name: 'Steer the beam' })).not.toHaveValue('0');
+  await context.close();
+});
+
 test('a suspect run says so in every view and on paper', async ({ page }) => {
   await open(page, 'suspect');
   for (const name of ['Scene', 'Pattern', 'Wall', 'Scan', 'Evidence']) {

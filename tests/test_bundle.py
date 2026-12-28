@@ -233,6 +233,25 @@ def test_planes_that_need_too_many_fields_are_refused_before_solving():
     assert said == []
 
 
+def test_the_limit_on_near_fields_covers_all_planes_together():
+    array = PROBLEM["array"] | {"nx": 6, "ny": 6}
+    turns = {**PROBLEM, "array": array, "scan": {"theta_deg": [0], "phi_deg": [*range(0, 90, 5)]}}
+    del turns["radome"]
+    said = []
+    with pytest.raises(ValueError, match="the limit is 512; scan fewer phi planes"):
+        planner.run(turns, progress=said.append, fields=True)
+    assert said == []
+
+
+def test_a_new_run_removes_the_report_of_the_old_one(outcome, tmp_path):
+    (tmp_path / "report.html").write_text('<script>{"kind":"edgecem-payload"}</script>')
+    planner.write_run(tmp_path, outcome)
+    assert not (tmp_path / "report.html").exists()
+    (tmp_path / "report.html").write_text("written by someone else")
+    planner.write_run(tmp_path, outcome)
+    assert (tmp_path / "report.html").exists()
+
+
 def test_a_long_scan_says_it_has_no_wall_maps(outcome, tmp_path):
     problem = outcome.plan.problem
     scan = dataclasses.replace(problem.scan, theta_deg=tuple(range(65)))

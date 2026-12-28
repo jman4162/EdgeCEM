@@ -4,6 +4,7 @@ import base64
 import gzip
 import json
 import re
+import shutil
 
 import numpy as np
 import pytest
@@ -71,6 +72,23 @@ def test_the_page_holds_the_whole_run_with_its_label(page, folder):
         data["run"]["problem"]["radome"]
         == json.loads((folder / "problem.json").read_text())["radome"]
     )
+
+
+def test_the_page_does_not_say_where_files_are_kept(page, folder, tmp_path):
+    copy = shutil.copytree(folder, tmp_path / "copy")
+    body = {"shape": "file", "path": "/Users/someone/client/part.step"}
+    problem = json.loads((copy / "problem.json").read_text()) | {"platform": body}
+    (copy / "problem.json").write_text(json.dumps(problem))
+    summary = json.loads((copy / "summary.json").read_text())
+    summary["results"][0]["warnings"] = [f"{body['path']} has holes"]
+    (copy / "summary.json").write_text(json.dumps(summary))
+    write_report(copy)
+    html = (copy / "report.html").read_text()
+    data = read(html)["run"]
+    assert data["problem"]["platform"]["path"] == "part.step"
+    assert data["summary"]["results"][0]["warnings"] == ["part.step has holes"]
+    assert "/Users/someone" not in html
+    assert str(folder.parent) not in html
 
 
 def test_patterns_are_exact_and_fields_keep_their_blanks(folder):
