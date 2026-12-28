@@ -167,19 +167,26 @@ class Mesh:
         """Number of electrically separate pieces (pieces sharing an edge count as one)."""
         return self._components[0]
 
+    def closed_parts(self, keep: NDArray[np.bool_] | None = None) -> list[Mesh]:
+        """Each edge-connected piece that encloses a volume, without its ports.
+
+        ``keep`` limits the search to some of the triangles.
+        """
+        whole = self if keep is None else self._subset(np.asarray(keep, dtype=bool))
+        n, labels = whole._components
+        parts = [whole._subset(labels == i) for i in range(n)]
+        return [part for part in parts if part.is_closed]
+
+    def _subset(self, mask: NDArray[np.bool_]) -> Mesh:
+        return replace(self, triangles=self.triangles[mask], tags=self.tags[mask], ports=())
+
     def closed_component_radii(self) -> list[float]:
         """Bounding radius of each closed edge-connected component in the mesh."""
-        n, labels = self._components
         radii: list[float] = []
-        for comp in range(n):
-            mask = labels == comp
-            tc = self.triangles[mask]
-            edges = np.sort(np.concatenate([tc[:, [1, 2]], tc[:, [2, 0]], tc[:, [0, 1]]]), axis=1)
-            counts = np.unique(edges, axis=0, return_counts=True)[1]
-            if np.all(counts >= 2):
-                pts = self.vertices[np.unique(tc)]
-                centre = 0.5 * (pts.min(axis=0) + pts.max(axis=0))
-                radii.append(float(np.linalg.norm(pts - centre, axis=1).max()))
+        for part in self.closed_parts():
+            pts = part.vertices[np.unique(part.triangles)]
+            centre = 0.5 * (pts.min(axis=0) + pts.max(axis=0))
+            radii.append(float(np.linalg.norm(pts - centre, axis=1).max()))
         return radii
 
     def oriented_outward(self) -> Mesh:
