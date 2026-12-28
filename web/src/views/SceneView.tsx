@@ -197,6 +197,11 @@ export function SceneView({ view }: { view: View }) {
             {degrees(map.theta_deg)}.
           </p>
         )}
+        {wall && (
+          <p className="note">
+            Grey parts get less than {100 * FAINT}% of the strongest power density.
+          </p>
+        )}
         {!wall && cases.length > 1 && (
           <Choice
             label="Compare"

@@ -133,8 +133,8 @@ export function waves(
 export function explain(design: Design, wavelength: number): string {
   const t = waves(design.layers, wavelength);
   if (design.construction === 'solid') {
-    if (t < 0.12) return 'So thin that the wave hardly notices it. But thin walls break easily.';
-    if (Math.abs(t - 0.25) < 0.08)
+    if (t < 0.08) return 'So thin that the wave hardly notices it. But thin walls break easily.';
+    if (Math.abs(t - 0.25) < 0.1)
       return 'About a quarter of a wave fits in the wall. The echoes from its two faces join up, and part of the beam is thrown back inside.';
     if (Math.abs(t - 0.5) < 0.06)
       return 'Half a wave fits in the wall. The echo from one face cancels the echo from the other, so the beam gets out.';
