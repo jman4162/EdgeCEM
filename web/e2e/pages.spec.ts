@@ -89,6 +89,36 @@ test('a beam that was not scanned is marked in the views that steer', async ({ p
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
+test('an antenna on a gimbal is shown only where it was solved', async ({ page }) => {
+  const faults = await open(page, 'gimbal');
+  const position = page.getByRole('group', { name: 'Turn the antenna to' });
+  await expect(position.getByRole('radio')).toHaveCount(2);
+  await expect(page.getByRole('slider', { name: 'Steer the beam' })).toHaveCount(0);
+  await page.getByText('Field strength', { exact: true }).click();
+  await page.waitForTimeout(1000);
+  const ahead = await page.locator('.stage canvas').screenshot();
+  await position.getByText('25\u00b0').click();
+  await page.waitForTimeout(1000);
+  const turned = await page.locator('.stage canvas').screenshot();
+  expect(turned.equals(ahead)).toBe(false);
+
+  await tab(page, 'Pattern').click();
+  await expect(position.getByRole('radio', { name: '25\u00b0' })).toBeChecked();
+  const plot = page.locator('.plot svg.pickable');
+  const box = (await plot.boundingBox())!;
+  await plot.click({ position: { x: 0.51 * box.width, y: 0.5 * box.height } });
+  await expect(position.getByRole('radio', { name: '0\u00b0', exact: true })).toBeChecked();
+  await expect(page.getByRole('alert')).toHaveCount(0); // there is no beam that nobody checked
+
+  await tab(page, 'Scan').click();
+  await expect(
+    page.getByText('How far the radome moves the tracking null', { exact: true }),
+  ).toBeVisible();
+  await tab(page, 'Evidence').click();
+  await expect(page.locator('table').first()).toContainText('Given aperture field');
+  expect(faults).toEqual([]);
+});
+
 test('a tap on a plot steers the beam', async ({ browser }) => {
   const context = await browser.newContext({
     hasTouch: true,

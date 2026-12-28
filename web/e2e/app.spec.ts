@@ -113,6 +113,33 @@ test('a new radome of any shape has room for elements that stand up', async ({ p
   }
 });
 
+test('each kind of antenna can be designed, and a dish gets a radome it can turn in', async ({
+  page,
+}) => {
+  const faults = await open(page);
+  const kind = page.getByRole('group', { name: 'Kind' }).first();
+  await kind.getByText('Dish or panel').click();
+  await expect(field(page, 'Elements along x')).toHaveCount(0);
+  await expect(field(page, 'Diameter')).toBeVisible();
+  const shape = page.getByRole('group', { name: 'Shape' }).first();
+  for (const name of ['Dome', 'Nose cone', 'Flat']) {
+    await shape.getByText('None').click();
+    await shape.getByText(name).click();
+    // a fresh verdict, about this shape
+    await expect(verdict(page)).toContainText(/Can be solved|Refused/);
+    await expect(verdict(page)).not.toContainText('of the antenna at some gimbal position');
+    await expect(verdict(page)).not.toContainText('of the beam meets the radome');
+  }
+  await kind.getByText('From a file').click();
+  await expect(verdict(page)).toContainText('No near-field file yet');
+  await expect(page.getByRole('button', { name: 'Solve' })).toBeDisabled();
+  await field(page, 'Near field in the workspace (CSV)').fill('missing.csv');
+  await expect(verdict(page)).toContainText("No file 'missing.csv' in the workspace");
+  await kind.getByText('Phased array').click();
+  await expect(verdict(page)).toContainText('Can be solved');
+  expect(faults.filter((f) => !f.includes('400'))).toEqual([]); // the refused paths
+});
+
 test('units change what is shown and not the design', async ({ page }) => {
   await open(page);
   await expect(field(page, 'Radius').first()).toHaveValue('75');

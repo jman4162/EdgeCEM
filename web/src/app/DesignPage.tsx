@@ -100,7 +100,12 @@ function Verdict() {
   return (
     <section className="verdict-box" aria-label="Plan">
       <div role="status">
-        {planError ? (
+        {app.problem?.near_field?.path === '' ? (
+          <>
+            <h2>No near-field file yet</h2>
+            <p>Type its name above to see whether it can be solved.</p>
+          </>
+        ) : planError ? (
           <>
             <h2 className="bad">This cannot be planned</h2>
             <p>{sentence(planError)}</p>
