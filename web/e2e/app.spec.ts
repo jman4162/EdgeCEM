@@ -89,6 +89,22 @@ test('units change what is shown and not the design', async ({ page }) => {
   await expect(field(page, 'Radius').first()).toHaveValue('76.2');
 });
 
+test('nothing is cut off on a phone, and the whole radome is in the picture', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  await page.getByText('Nose cone').click();
+  await expect(verdict(page)).toContainText('Can be solved');
+  const cut = await page.evaluate(() =>
+    [...document.querySelectorAll('.design *, header *')]
+      .filter((e) => {
+        const box = e.getBoundingClientRect();
+        return box.width > 0 && !e.closest('pre') && (box.right > innerWidth + 1 || box.left < -1);
+      })
+      .map((e) => `${e.tagName} ${e.textContent.slice(0, 40)}`),
+  );
+  expect(cut).toEqual([]);
+});
+
 test('solve, look, save, and solve again under another name', async ({ page }) => {
   test.setTimeout(3 * solving);
   const faults = await open(page);

@@ -891,6 +891,7 @@ button:disabled {
 .under {
   padding: 1.2rem clamp(1rem, 2.5vw, 2rem) 3rem;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.8rem;
   max-width: 70rem;
 }
@@ -998,11 +999,32 @@ button:disabled {
 }
 @media (max-width: 56rem) {
   .design {
-    display: block;
+    display: flex;
+    flex-direction: column;
     overflow: auto;
+  }
+  .design > main {
+    display: contents;
   }
   .form {
     overflow: visible;
+  }
+  .design .preview {
+    order: -1;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    flex: none;
+    height: 34vh;
+    background: var(--page);
+    border-bottom: 1px solid var(--line);
+  }
+  header {
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  header .theme {
+    margin-left: auto;
   }
   .explore {
     display: block;

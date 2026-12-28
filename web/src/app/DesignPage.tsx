@@ -1,8 +1,8 @@
 /** The design on the left; what it looks like and what the planner makes of it on the right. */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStage } from '../scene/useStage';
-import { drawParts } from '../scene/parts';
+import { drawParts, windowFor } from '../scene/parts';
 import { wavelength } from '../physics/steer';
 import { useChoices } from '../store';
 import { Choice } from '../ui/controls';
@@ -32,19 +32,26 @@ function Preview({ problem }: { problem: Problem }) {
   const { theme } = useChoices();
   const { shown, planned } = useApp();
   const { canvas, stage, error } = useStage();
+  const aimed = useRef<number[] | null>(null);
   const lam = wavelength(Math.max(...problem.frequencies_hz));
   useEffect(() => {
     if (!stage || !shown) return;
     stage.setTheme(theme);
     stage.setCases(['covered']);
     drawParts(stage, shown, lam, problem.scan?.phi_deg[0] ?? 0);
+    // aim again when the thing to look at has another size, not while a number changes a little
+    const { a, b } = windowFor(shown);
+    const next = [(a[1] ?? 0) / lam, (b[0] ?? 0) / lam, (b[1] ?? 0) / lam];
+    const size = (next[2] ?? 0) - (next[1] ?? 0);
+    if (
+      !aimed.current ||
+      next.some((x, i) => Math.abs(x - (aimed.current?.[i] ?? 0)) > 0.1 * size)
+    ) {
+      stage.look();
+      aimed.current = next;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a new design brings new meshes
   }, [stage, shown, theme]);
-  // turn to the new shape only when it is a different kind of thing, not while a number changes
-  const kind = `${problem.radome?.shape} ${problem.platform?.shape} ${shown !== null}`;
-  useEffect(() => {
-    stage?.look();
-  }, [stage, kind]);
   return (
     <div className="stage preview">
       <canvas ref={canvas} role="img" aria-label="The design, as it would be meshed" />
