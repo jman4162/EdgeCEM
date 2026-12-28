@@ -24,6 +24,11 @@ from pathlib import Path
 import meep as mp
 import numpy as np
 
+INCH = 0.0254 * 7e9 / 299792458  # in wavelengths at 7 GHz
+PUBLISHED = {
+    "shape": "ogive", "radius": 5.65 * INCH, "length": 22.3 * INCH, "eps_r": 7.0, "tan": 0.0,
+    "at": 5 * INCH, "diameter": 9.1445 * INCH, "taper_db": 0.0, "thickness": 0.3 * INCH,
+}  # fmt: skip
 PML = 1.0
 SPACE = 0.6  # from the radome to the surface where the far field is taken
 CASES = {
@@ -49,6 +54,9 @@ CASES = {
     "ogive 2.5 by 3.5, half-wave": {
         "shape": "ogive", "radius": 2.5, "length": 3.5, "eps_r": 3.2, "tan": 0.0, "at": 0.3,
     },
+    # as described in tests/data/cannon_jordan_2016.json; two hours for each
+    "published ogive without its tip": PUBLISHED,
+    "published ogive": PUBLISHED | {"metal": 1.0 * INCH},
 }  # fmt: skip
 
 
@@ -91,6 +99,11 @@ def pattern(case: dict, covered: bool, resolution: int, theta: np.ndarray) -> np
     geometry = [
         mp.Prism([v - up for v in outline], height=mp.inf, axis=mp.Vector3(0, 1, 0), material=glass)
     ]
+    if case.get("metal"):
+        start = high - case["metal"]
+        cone = [v - up for v in outline[: len(outline) // 2] if v.z >= start]
+        cone.append(mp.Vector3(0, 0, cone[0].z))
+        geometry.append(mp.Prism(cone, height=mp.inf, axis=mp.Vector3(0, 1, 0), material=mp.metal))
     edge, radius = 10 ** (-case["taper_db"] / 20), case["diameter"] / 2
 
     def share(p: mp.Vector3) -> float:

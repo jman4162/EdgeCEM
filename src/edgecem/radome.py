@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 
 from edgecem import kernels
 from edgecem.array import ArrayBehaviour, ArrayResult, FiniteArray, beam_peak
@@ -44,6 +44,7 @@ THIN_LIMIT = 0.07  # largest transmission error at which the sheet model is used
 _FACING = (0.1, 0.3)  # sines between which two wall points start to see each other
 
 
+METAL_TIP = "metal tip"  # name of that part of a radome's mesh
 _Currents = tuple[ComplexArray, ComplexArray]  # electric and magnetic
 
 
@@ -83,8 +84,20 @@ class Radome:
         return cls(revolve(profile, 1.01 * max_edge, "radome"), stack)
 
     @classmethod
-    def ogive(cls, stack: LayerStack, base_radius: float, length: float, max_edge: float) -> Radome:
-        """Tangent ogive with its base on ``z = 0`` and its tip on the z axis."""
+    def ogive(
+        cls,
+        stack: LayerStack,
+        base_radius: float,
+        length: float,
+        max_edge: float,
+        metal_tip: float = 0.0,
+    ) -> Radome:
+        """Tangent ogive with its base on ``z = 0`` and its tip on the z axis.
+
+        The last ``metal_tip`` metres along the axis are metal instead of layers. Only
+        :func:`edgecem.fixed.cover_fixed` can solve that, and it warns: the one comparison there
+        is, in ``docs/validation.md``, found large pointing errors.
+        """
         if not (
             np.isfinite(base_radius)
             and base_radius > 0
@@ -96,12 +109,30 @@ class Radome:
             raise ValueError("base_radius, length and max_edge must be positive and finite")
         if length < base_radius:
             raise ValueError("a tangent ogive is at least as long as its base radius")
+        if not (np.isfinite(metal_tip) and 0 <= metal_tip < length):
+            raise ValueError("metal_tip must be at least zero and less than length")
         rho = (base_radius**2 + length**2) / (2 * base_radius)
         sweep = np.arcsin(length / rho)
         t = np.linspace(0, sweep, _steps(rho * sweep, max_edge) + 1)
+        if metal_tip:  # a ring of the mesh where the metal starts
+            cut = np.arcsin((length - metal_tip) / rho)
+            wall, tip = (_steps(rho * x, max_edge) + 1 for x in (cut, sweep - cut))
+            t = np.append(np.linspace(0, cut, wall), np.linspace(cut, sweep, tip)[1:])
         r, z = rho * np.cos(t) + base_radius - rho, rho * np.sin(t)
         r[-1] = 0.0
-        return cls(revolve(np.column_stack([r, z]), 1.01 * max_edge, "radome"), stack)
+        mesh = revolve(np.column_stack([r, z]), 1.01 * max_edge, "radome")
+        if metal_tip:
+            on = mesh.centroids[:, 2] > length - metal_tip
+            mesh = replace(mesh, tags=on.astype(np.int64), regions=("radome", METAL_TIP))
+        return cls(mesh, stack)
+
+    @property
+    def metal(self) -> NDArray[np.bool_]:
+        """Which triangles are a metal tip."""
+        if METAL_TIP not in self.mesh.regions:
+            return np.zeros(self.mesh.n_triangles, dtype=bool)
+        on: NDArray[np.bool_] = self.mesh.tags == self.mesh.regions.index(METAL_TIP)
+        return on
 
     def translate(self, offset: ArrayLike) -> Radome:
         """The same radome moved by ``offset``."""
@@ -196,6 +227,7 @@ def cover(
     nrm = np.ascontiguousarray(radome.mesh.normals)
     area = radome.mesh.areas
     notes: list[str] = []
+    _refuse_metal(radome)
     _check_geometry(antenna, radome, notes)
     wall = _Wall(radome.stack, antenna.frequency, nrm, area)
 
@@ -298,6 +330,14 @@ def _unsettled(passes: int, last: float) -> str:
 
 def _size(j: ComplexArray, m: ComplexArray) -> float:
     return float(np.sqrt(np.sum(np.abs(j) ** 2) + np.sum(np.abs(m) ** 2) / ETA0**2))
+
+
+def _refuse_metal(radome: Radome) -> None:
+    if radome.metal.any():
+        raise ValueError(
+            "a radome with a metal tip can be solved only around an antenna whose field is given, "
+            "with edgecem.fixed.cover_fixed"
+        )
 
 
 def _check_geometry(antenna: ArrayBehaviour, radome: Radome, notes: list[str]) -> None:
@@ -484,6 +524,7 @@ def map_wall(source: PointSources, frequency: float, centre: FloatArray, radome:
     passed = (np.abs(w.t_te) ** 2 * te + np.abs(w.t_tm) ** 2 * tm) / share
     in_air = np.exp(1j * k * c * radome.stack.thickness)
     mean_t = (w.t_te * te + w.t_tm * tm) / share * in_air
+    passed, mean_t = np.where(radome.metal, 0.0, passed), np.where(radome.metal, np.nan, mean_t)
     return WallMap(
         np.degrees(np.arccos(np.clip(np.abs(f.along[:, 0]), 0, 1))),
         arriving,
@@ -511,6 +552,7 @@ def cover_thin(
     curvature. It ignores polarization normal to the wall, so it needs a wall much thinner
     than a wavelength. The radome mesh adds to the number of unknowns.
     """
+    _refuse_metal(radome)
     contrast = sum((x.permittivity - 1) * x.thickness for x in radome.stack.at(frequency))
     if contrast == 0:
         return array.solve(frequency, z0, **options)

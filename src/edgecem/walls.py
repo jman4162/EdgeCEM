@@ -13,8 +13,8 @@ of rays, a ray leaves a thick wall further along than it entered, and a bundle o
 width there. Under a slanted wall half a wavelength thick, those effects reach half a decibel.
 
 A plane wave can be named by its electric or by its magnetic field. Close to an antenna the wave is
-not quite plane, and the two then differ by second-order terms with opposite signs. The part that
-travels with the wave is half of one plus half of the other, so the wall answers to that.
+not quite plane, and the two then differ by second-order terms with opposite signs. The wall answers to
+half of one plus half of the other. That is a choice made from comparisons; ``docs/methods.md`` has them.
 """
 
 from __future__ import annotations
@@ -66,10 +66,17 @@ class Slopes:
 class SmoothWall(_Wall):
     """A radome wall that also answers to how the arriving wave changes along it."""
 
-    def __init__(self, points: FloatArray, wall: _Wall) -> None:
-        """``points`` are where the normals of ``wall`` belong."""
+    def __init__(
+        self, points: FloatArray, wall: _Wall, metal: NDArray[np.bool_] | None = None
+    ) -> None:
+        """``points`` are where the normals of ``wall`` belong, and ``metal`` which are metal.
+
+        Metal takes the currents of physical optics from the antenna's own field, and ignores what
+        the rest of the wall sends to it.
+        """
         super().__init__(wall.stack, wall.frequency, wall.normals, wall.area)
         self._slopes = Slopes(points, wall.normals)
+        self._metal = np.zeros(len(points), dtype=bool) if metal is None else metal
         self._sine = np.linspace(0, 0.9999, _STEPS)
         cosine = np.sqrt(1 - self._sine**2)
         centre = np.exp(1j * self.k * self.stack.thickness * cosine)  # refer to the mid-surface
@@ -167,4 +174,20 @@ class SmoothWall(_Wall):
                 np.ascontiguousarray(sign * area * magnetic / 2),
             )
 
-        return currents("j", "m", 1.0), currents("r", "r", -1.0)
+        whole, back = currents("j", "m", 1.0), currents("r", "r", -1.0)
+        if self._metal.any():
+            on = self._metal
+            j = -np.cross(out[on], h[on], axis=1) * area[on]  # half the current of a flat mirror
+            whole[0][on], whole[1][on] = 2 * j, 0
+            back[0][on], back[1][on] = j, -np.cross(out[on], e[on], axis=1) * area[on]
+        return whole, back
+
+    def respond(
+        self, e: ComplexArray, h: ComplexArray, rays: FloatArray | None, first: bool = False
+    ) -> tuple[_Pair, _Pair]:
+        """As for any wall, with no answer from metal."""
+        answer = super().respond(e, h, rays, first)
+        if self._metal.any():
+            for part in (*answer[0], *answer[1]):
+                part[self._metal] = 0
+        return answer

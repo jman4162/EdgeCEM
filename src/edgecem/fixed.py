@@ -34,6 +34,11 @@ from edgecem.results import AccuracyWarning, ComplexArray, Diagnostics, FloatArr
 from edgecem.sources import PointSources
 from edgecem.walls import SmoothWall
 
+METAL_NOTE = (
+    "the metal tip is treated as physical optics; in the one comparison with a published solution of "
+    "such a radome, whose wall also reflects strongly, the shift of the monopulse null was off by up to "
+    "0.8 degrees"
+)
 GROUP = 1.0  # wavelengths; sources closer than this share a direction of travel at the wall
 
 
@@ -288,14 +293,18 @@ def cover_fixed(
     antenna, whose field near the wall is a mixture of directions. The answer includes how the wave
     changes along the wall, to first order (see :mod:`edgecem.walls`), which
     :func:`edgecem.radome.cover` leaves out. Waves that the wall sends on to itself are treated as
-    there.
+    there. A metal tip gets the currents of physical optics from the antenna's own field.
     """
     k, lam = wavenumber(antenna.frequency), wavelength(antenna.frequency)
     pts = np.ascontiguousarray(radome.mesh.centroids)
     nrm = np.ascontiguousarray(radome.mesh.normals)
     notes: list[str] = []
     _check_geometry(antenna, radome, notes)
-    wall = SmoothWall(pts, _Wall(radome.stack, antenna.frequency, nrm, radome.mesh.areas))
+    if radome.metal.any():
+        notes.append(METAL_NOTE)
+        warnings.warn(notes[-1], AccuracyWarning, stacklevel=2)
+    flat = _Wall(radome.stack, antenna.frequency, nrm, radome.mesh.areas)
+    wall = SmoothWall(pts, flat, radome.metal)
     shape = (len(pts), 3, antenna.own.n_cases)
     e_own, h_own, j, m, back_e, back_h = (np.zeros(shape, dtype=complex) for _ in range(6))
     for part, cases in _parts(antenna, GROUP * lam):
@@ -344,17 +353,25 @@ def cover_fixed(
 
 
 def _parts(antenna: FixedAntenna, size: float) -> list[tuple[PointSources, NDArray[np.int64]]]:
-    """Groups of neighbouring sources, each with the excitations that drive it."""
+    """Groups of neighbouring sources, each with the excitations that drive it.
+
+    Every gimbal position is divided on its own and along the axes of the antenna. The answer for
+    one beam then does not depend on which others are solved with it.
+    """
     own, out = antenna.own, []
-    label = groups_of(own.points, size)
-    for g in range(int(label.max()) + 1):
-        at = label == g
-        j = own.jdl[at]
-        m = own.mdl[at] if own.has_magnetic else own.mdl
-        cases = np.flatnonzero(np.any(j != 0, axis=(0, 1)) | np.any(m != 0, axis=(0, 1)))
-        if len(cases):
-            pick = [np.ascontiguousarray(v[:, :, cases]) for v in (j, m)]
-            out.append((PointSources(np.ascontiguousarray(own.points[at]), *pick), cases))
+    for b in antenna.beams:
+        j = own.jdl[:, :, b.ports]
+        m = own.mdl[:, :, b.ports] if own.has_magnetic else np.zeros_like(j)
+        on = np.flatnonzero(np.any(j != 0, axis=(1, 2)) | np.any(m != 0, axis=(1, 2)))
+        label = groups_of(own.points[on] @ b.turn, size)
+        for g in range(int(label.max()) + 1):
+            at = on[label == g]
+            driven = np.flatnonzero(
+                np.any(j[at] != 0, axis=(0, 1)) | np.any(m[at] != 0, axis=(0, 1))
+            )
+            pick = [np.ascontiguousarray(v[at][:, :, driven]) for v in (j, m)]
+            part = PointSources(np.ascontiguousarray(own.points[at]), *pick)
+            out.append((part, driven + b.ports.start))
     return out
 
 

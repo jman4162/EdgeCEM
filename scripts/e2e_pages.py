@@ -17,9 +17,10 @@ FAULT = "power is not conserved (made up for this test)"
 
 
 def main() -> None:
-    """Pages of a good run, a run that failed a check, a bare run, and Explore alone."""
+    """A good run, a dish on a gimbal, a run that failed a check, a bare run, and Explore alone."""
     PAGES.mkdir(exist_ok=True)
     good = json.loads((WEB / "test" / "fixture.json").read_text())["payload"]
+    gimbal = json.loads((WEB / "test" / "gimbal.json").read_text())["payload"]
     gallery = json.loads((WEB.parent / "src/edgecem/web/gallery.json").read_text())
     good["explore"] = gallery["explore"]
     good["blobs"]["explore"] = gallery["blob"]
@@ -37,7 +38,12 @@ def main() -> None:
         del at["patterns"]["covered"]
     for result in bare["run"]["summary"]["results"]:
         result.pop("radome_effect", None)
-    for name, data in (("run", good), ("suspect", suspect), ("bare", bare)):
+    for name, data in (
+        ("run", good),
+        ("gimbal", gimbal),
+        ("suspect", suspect),
+        ("bare", bare),
+    ):
         (PAGES / f"{name}.html").write_text(embed(viewer(), data), encoding="utf-8")
     write_explore(PAGES / "explore.html")
 

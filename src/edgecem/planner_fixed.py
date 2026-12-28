@@ -44,7 +44,7 @@ NEAR_FIELD = Method(
     (_NO_SCATTERING,),
 )
 # Worst error found in the shift of the monopulse null, as a share of the half-power beamwidth.
-NULL_ERROR = {"dome": 0.005, "ogive": 0.02, "flat": 0.01}
+NULL_ERROR = {"dome": 0.005, "ogive": 0.015, "flat": 0.01}
 _PEAK = "boresight_error_deg, the shift of the beam's peak, was not checked"
 
 
@@ -62,23 +62,25 @@ _WALL_LEFT_OUT = (
 WALL_DOME = Method(
     "locally flat wall with first-order terms",
     0.1,
-    "dishes in spherical shells: exact series within 0.05 dB, Meep within 0.07 dB RMS over the main "
-    "beam for a half-wave wall; moment-method sheets on a dome of 2.4 wavelengths radius, gimbal to "
-    "60 degrees: loss within 0.04 dB",
+    "dishes in spherical shells: exact series within 0.06 dB RMS over the main beam, and Meep within "
+    "0.05 dB for a half-wave wall; moment-method sheets on domes of 2.2 and 2.4 wavelengths radius, "
+    "gimbal to 60 degrees: loss within 0.03 dB",
     _WALL_LEFT_OUT,
-    _nulls("dome", "0.1 degrees for a dish 3 wavelengths wide, where the true shift is close to 0"),
+    _nulls(
+        "dome",
+        "0.05 degrees for dishes 2 and 3 wavelengths wide, where the true shift is close to 0",
+    ),
 )
 WALL_OGIVE = replace(
     WALL_DOME,
     error_db=0.3,
     evidence="dishes under ogives of 1.8 to 2.5 wavelengths base radius, gimbal to 60 degrees in both "
-    "planes: loss within 0.27 dB of moment-method sheets, and within 0.14 dB of Meep for solid "
-    "half-wave walls; main beam within 0.23 dB RMS",
+    "planes: loss within 0.28 dB of moment-method sheets, and within 0.11 dB of Meep for solid walls "
+    "straight ahead; main beam within 0.21 dB RMS",
     approximations=(*_WALL_LEFT_OUT, "the tip is sharper than the model allows for"),
     pointing=_nulls(
         "ogive",
-        "0.2 degrees for a dish 3 wavelengths wide and 0.6 for one of 2, and mostly too large rather "
-        "than too small",
+        "0.1 degrees for a dish 3 wavelengths wide and 0.35 for one of 2",
     ),
 )
 WALL_FLAT = replace(
@@ -86,7 +88,7 @@ WALL_FLAT = replace(
     error_db=0.3,
     evidence="dish behind flat panels that its beam just fits through, gimbal to 45 degrees: loss "
     "within 0.09 dB of moment-method sheets; behind an endless half-wave wall, exact answer: within "
-    "0.11 dB up to 30 degrees and 0.27 dB at 45",
+    "0.1 dB up to 30 degrees and 0.16 dB at 45",
     pointing=_nulls("flat", "0.2 degrees for a dish 3 wavelengths wide"),
 )
 METHODS = (APERTURE, NEAR_FIELD, WALL_DOME, WALL_OGIVE, WALL_FLAT)

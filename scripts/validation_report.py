@@ -2,9 +2,10 @@
 
     uv run python scripts/validation_report.py
 
-Takes about nine minutes on a 14-core laptop and needs the ``dev`` dependency group. The
+Takes about twenty minutes on a 14-core laptop and needs the ``dev`` dependency group. The
 Bempp-cl comparison needs its own environment and is the only number copied in by hand; see
-``scripts/crosscheck_bempp.py``.
+``scripts/crosscheck_bempp.py``. Meep needs one too, and its results are in ``tests/data``; see
+``scripts/crosscheck_meep.py``.
 """
 
 from __future__ import annotations
@@ -26,26 +27,33 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "examples")]
 
 from _aircraft import write_aircraft
 
+import dish_walls
 import nec
 import test_array
+import test_fixed
 import test_installed
 import test_layers
+import test_nearfield
 import test_radome
 import test_sphere
+from edgecem.apertures import SUM, Aperture
 from edgecem.array import ArrayResult, FiniteArray
 from edgecem.cad import load_mesh
-from edgecem.constants import C0
+from edgecem.constants import C0, ETA0, wavenumber
 from edgecem.fields import field_slice
+from edgecem.fixed import aperture_antenna, boresight_error, cover_fixed
 from edgecem.installed import install, solve_installed
 from edgecem.layers import Layer, LayerStack
 from edgecem.mesh import merge
 from edgecem.mom import solve_mom
+from edgecem.planner_fixed import NULL_ERROR, WALL_DOME, WALL_FLAT, WALL_OGIVE
 from edgecem.primitives import box, cylinder, loaded_patch, plate, strip_dipole
 from edgecem.radome import Radome, RadomeResult, compare, cover, cover_thin
 from edgecem.results import AccuracyWarning
 from edgecem.ris import FiniteRIS
 from edgecem.sources import PlaneWave
 from edgecem.verify.shell import centred_dipole_impedance_change
+from exact_shell import in_shell
 from shapes import round_wire
 from two_sheets import TwoSheets, solve_with_two_sheets
 
@@ -534,6 +542,105 @@ def near_fields() -> Iterator[Row]:
     )
 
 
+def dishes() -> Iterator[Row]:
+    """Antennas whose field is given, bare and behind walls."""
+    off = []
+    for taper, share in ((0, 1.0), (10, 0.91747), (20, 0.81757)):
+        source = Aperture.circular(12.0, edge_taper_db=taper).sources(F).combine(SUM)
+        f = np.array(source.far_field(wavenumber(F), [0.0], [0.0]))
+        gain = 4 * np.pi * np.sum(np.abs(f) ** 2) / ETA0
+        off.append(abs(10 * np.log10(gain / (np.pi * 12) ** 2 / share)))
+    yield Row(
+        "Directivity of dishes 12 across with 0, 10 and 20 dB of edge taper",
+        "Closed form for large dishes",
+        "none set",
+        f"{max(off):.3f} dB at worst",
+        None,
+    )
+    off = []
+    for shape in test_nearfield.SHAPES.values():
+        got = test_nearfield.near_field_antenna(test_nearfield.around(shape))
+        a, b = (
+            np.sum(np.abs(x.embedded_field([0.0], [0.0]) @ x.steering_weights(0, 0)) ** 2)
+            for x in (got, aperture_antenna(test_nearfield.DISH, F))
+        )
+        off.append(abs(10 * np.log10(a / b)))
+    yield Row(
+        "Dish 3 across, imported from its field on a box and on a sphere, peak gain",
+        "The dish itself",
+        "none set",
+        f"{max(off):.3f} dB at worst",
+        None,
+    )
+    beams, nulls = [], []
+    for wall in (test_fixed.SKIN, test_fixed.HALF_WAVE, test_fixed.SANDWICH):
+        a = aperture_antenna(test_fixed.DISH, F, [(np.radians(30), 0.0)], arm=1.0)
+        exact, got = in_shell(a, wall, 3.0), cover_fixed(a, Radome.dome(wall, 3.0, 0.2, np.pi))
+        beams.append(dish_walls.beam_error(a, exact, got, 30))
+        x, y = (boresight_error(a, r, np.radians(30), 0.0) for r in (exact, got))
+        nulls.append(np.degrees(np.abs(np.subtract(x, y)).max()))
+    yield Row(
+        "Dish 3 across, off centre and turned by 30 degrees, in closed shells of radius 3: thin, "
+        "half-wave and sandwich",
+        "Exact series",
+        "< 0.3 dB RMS",
+        f"main beam {max(beams):.3f} dB RMS, null {max(nulls):.3f} degrees, at worst",
+        max(beams) < 0.3,
+    )
+    for name in dish_walls.meep_cases():
+        m = dish_walls.against_meep(name)
+        yield Row(
+            f"Dish 3 across in a solid wall, {name}, straight ahead",
+            "Meep",
+            "< 0.5 dB loss",
+            f"loss {m.loss_db:.2f} dB, main beam {m.beam_db:.2f} dB RMS; Meep's loss is "
+            f"{m.meep_loss_db:.2f} dB and changed by {m.meep_change_db:.2f} on a grid twice as fine",
+            m.loss_db < 0.5,
+        )
+    stated = {"ogive": WALL_OGIVE, "dome": WALL_DOME, "flat": WALL_FLAT}
+    for name, (_, size, _, beams_at) in dish_walls.SHEETS.items():
+        shape = name.split()[0].strip(",")
+        e = dish_walls.against_sheets(name)
+        limit, share = stated[shape].error_db, NULL_ERROR[shape]
+        yield Row(
+            f"Dish {size:g} across, {name.removesuffix(', dish of 2')}, {len(beams_at)} beams to "
+            f"{max(t for t, _ in beams_at):.0f} degrees",
+            "Moment method with the wall as sheets",
+            f"as stated: < {limit} dB loss, null < {share:.1%} of the beamwidth",
+            f"loss {e.loss_db:.2f} of up to {e.largest_loss_db:.2f} dB, main beam {e.beam_db:.2f} dB "
+            f"RMS, null {e.null_deg:.2f} of up to {e.largest_null_deg:.2f} degrees, which is "
+            f"{e.null_share:.1%} of the beamwidth",
+            e.loss_db < limit and e.null_share < share,
+        )
+    for angles in ((0, 15, 30), (45,)):
+        got_ = [dish_walls.against_endless_wall(p, angles) for p in (0.0, 90.0)]
+        yield Row(
+            f"Dish 3 across, endless half-wave flat wall, both polarizations, gimbal at "
+            f"{', '.join(map(str, angles))} degrees",
+            "Exact: far field times transmission",
+            f"as stated: < {WALL_FLAT.error_db} dB loss",
+            f"loss {max(e.loss_db for e in got_):.2f} dB, null "
+            f"{max(e.null_deg for e in got_):.2f} degrees, at worst",
+            max(e.loss_db for e in got_) < WALL_FLAT.error_db,
+        )
+    p = dish_walls.published_ogive()
+    case = (
+        "Published ogive at 7 GHz, permittivity 7, metal tip, gimbal to 30 degrees in both planes"
+    )
+    for name, unit, target, what in (
+        ("loss_db", "dB", 0.4, "insertion loss"),
+        ("shift_deg", "degrees", 0.2, "size of the null's shift"),
+    ):
+        slots, disc = p.worst(name, 1), p.worst(name, 2)
+        yield Row(
+            f"{case}: {what}",
+            "CST, read from the paper's curves",
+            f"< {target} {unit}",
+            f"{slots:.2f} {unit} at worst from the slot array, {disc:.2f} from the paper's own aperture",
+            slots < target,
+        )
+
+
 def pattern_error(
     fast: object, full: object, scans: list[tuple[float, float]] | None = None
 ) -> str:
@@ -580,6 +687,12 @@ SECTIONS = [
         radomes,
     ),
     (
+        "Dishes and imported antennas behind radomes",
+        "V2 for spherical shells and an endless flat wall, V3 for solid walls",
+        "exact series, Meep, EdgeCEM's own moment method for walls made of sheets",
+        dishes,
+    ),
+    (
         "Installed antennas by physical optics",
         "V2 for a plate, V1 otherwise",
         "closed form, EdgeCEM's own moment method",
@@ -607,6 +720,16 @@ discussed under the tables.
 
 NOTES = """## Missed targets and weak spots
 
+- **Walls in front of dishes: how the model was chosen.** The first-order term can be built on the
+  electric or on the magnetic field, and the average of both was chosen from comparisons with Meep, the
+  shells and an ogive of one sheet ([methods](methods.md)). Those rows are therefore not independent
+  of the model. The sandwich and flat walls, the wide gimbal angles and the smaller dish were compared
+  after the choice.
+- **Targets marked "as stated".** They are what the planner promises, and it promises what these
+  comparisons showed. Meeting them guards against later changes and is not evidence of its own.
+- **Dishes under ogives with a sandwich wall.** These have the largest error, up to 0.28 dB in loss,
+  and it was not traced. It is largest for the smallest radomes.
+
 - **Wide strip dipole against NEC2.** NEC2 models a round wire, so the strip is compared with
   a wire of a quarter of its width in radius. Meshing that round wire instead removes
   more than half of the difference. The rest grows with radius and was not traced; the two codes also
@@ -624,13 +747,25 @@ NOTES = """## Missed targets and weak spots
   used radii 2, 3 and 4 only. Between those radii a shell can cancel the field in one direction,
   and the error in decibels there outweighs all others. The table has a row for that count too.
 
+- **The published ogive.** This is the 7 GHz case of
+  [Cannon and Jordan](https://journals.riverpublishers.com/index.php/ACES/article/view/10097), solved
+  there with CST. It was chosen as a stress test, and the planner refuses it for three reasons: the
+  wall reflects too much, the ogive is too slender and the antenna is too close. The model misses both
+  targets, and pointing by far more than loss. The paper calls 11 in the base radius, but its other
+  dimensions fit only a diameter of 11 in, which is what was solved. Its antenna is an array of slots;
+  ours is an evenly lit disc with the same first null. The paper does not define the sign of its angles
+  in both planes, so sizes are compared. The readings are in `tests/data/cannon_jordan_2016.json`.
+
 ## What has not been checked
 
 - No comparison with a measured antenna, radome or surface.
 - The fed Vivaldi port and the Vivaldi array have no independent reference; only the bare
   element's scattering does.
-- Radomes other than spheres were compared with EdgeCEM's own moment method, with walls made of
-  one or two sheets. A thick solid wall on an ogive has no reference.
+- Arrays under radomes other than spheres were compared with EdgeCEM's own moment method, with walls
+  made of one or two sheets. Solid walls on ogives were compared with Meep for dishes, straight
+  ahead only.
+- The scattering of real antenna hardware: a dish or an imported antenna lets returning waves pass.
+- An HFSS near-field file written by HFSS itself. The reader follows the published format.
 - Near fields have no independent reference and no part in the planner's stated error. They are
   hidden within 0.15 wavelengths of any surface, where the field of the discrete currents depends
   on the mesh, and inside radome walls and solid bodies.

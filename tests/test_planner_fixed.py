@@ -310,3 +310,25 @@ def test_every_method_states_an_error_and_what_it_leaves_out():
         assert m.error_db > 0
         assert m.evidence
         assert m.approximations
+
+
+def test_the_published_case_that_the_wall_model_gets_wrong_is_refused():
+    """See dish_walls.published_ogive: its pointing errors are what the limits are there for."""
+    inch = 0.0254
+    text = objections(
+        {
+            "frequencies_hz": [7e9],
+            "aperture": {"shape": "circular", "size_x_m": 9.14 * inch, "arm_m": inch},
+            "radome": {
+                "shape": "ogive",
+                "radius_m": 5.65 * inch,
+                "length_m": 22.3 * inch,
+                "offset_z_m": -4 * inch,
+                "layers": [{"thickness_m": 0.3 * inch, "eps_r": 7.0}],
+            },
+            "scan": {"theta_deg": [0, 10, 20, 30], "phi_deg": [0, 90]},
+        }
+    )
+    assert "reflects" in text
+    assert "wavelengths of the antenna" in text
+    assert "length" in text or "slender" in text
