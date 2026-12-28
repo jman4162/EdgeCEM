@@ -15,6 +15,9 @@ Electromagnetic simulation of finite antenna arrays and what surrounds them, in 
   set of load states needs no new field solution.
 - **Radomes.** Walls of any number of dielectric layers, flat, domed or ogive, solved together
   with the array: insertion loss, beam pointing and the change in active match.
+- **Dishes and imported antennas behind radomes.** A round or rectangular aperture described by its size and
+  taper, or any antenna whose near field you have, turned on a gimbal: insertion loss, sidelobes and the
+  boresight error of a tracking radar.
 - **Installed antennas.** The array, with or without its radome, on an aircraft or other
   platform from a STEP, STL or built-in shape.
 - **A planner.** Describe the problem and the accuracy you need. It assigns a solver to each
@@ -173,6 +176,26 @@ Every picture carries the run's label: whether its checks passed, the expected e
 are approximate. The `pattern` view can steer to any angle, and `wall` colours the radome by angle of
 incidence, loss or phase. The run folder also holds `view.json` and raw arrays for other viewers.
 
+## A radar behind a nose cone
+
+```bash
+edgecem example --antenna aperture > nose.json
+edgecem run nose.json --out nose --fields
+edgecem render nose --view wave --theta-deg 20
+```
+
+![Wave from a dish turned by 20 degrees, with a nose cone and without it](https://raw.githubusercontent.com/jman4162/EdgeCEM/main/docs/figures/09_nose.png)
+
+A dish 10 cm wide at 9.4 GHz, turned by 20 degrees. The nose takes 0.2 dB from the beam and throws a small part of it
+back across to the other side. Each result says how far the radome moves the null that a tracking radar follows, and how
+wrong that number may be.
+
+Two tutorials go through it step by step:
+[a weather radar behind a nose cone](https://github.com/jman4162/EdgeCEM/blob/main/docs/tutorials/nose_radome.md) and
+[your own antenna behind a radome](https://github.com/jman4162/EdgeCEM/blob/main/docs/tutorials/import_near_field.md),
+which takes near fields from HFSS or a CSV file. The equations are in
+[methods](https://github.com/jman4162/EdgeCEM/blob/main/docs/methods.md).
+
 ## Design a radome in the local app
 
 ```bash
@@ -235,8 +258,8 @@ its permittivity and loss tangent off by the uncertainty of the material. `--tol
 ## Use it from an AI agent
 
 `edgecem-mcp` (or `edgecem mcp`) serves these tools over the Model Context Protocol: list the solvers
-and their measured errors, plan, run, look up the transmission of a layered wall, start a run in the
-background, follow or cancel it, draw a finished run, and write its `report.html`. It reads and writes files only inside its
+and their measured errors, plan, run, look up the transmission of a layered wall, check an antenna's near field,
+start a run in the background, follow or cancel it, draw a finished run, and write its `report.html`. It reads and writes files only inside its
 workspace folder. Solutions started by the server or by the `edgecem` command take turns, one at a time
 for each user, because each may need most of the memory.
 
@@ -266,6 +289,11 @@ edgecem-apab mcp serve       # both tool sets from one server
 | Same, radius 1.5 to 1.85 | Same | 0.57 to 0.75 dB RMS at worst |
 | Array under thin domes, insertion loss | Wall inside the moment-method matrix | 0.1 dB |
 | Array under ogives, single wall or sandwich, insertion loss | Same | 0.1 to 0.5 dB |
+| Dish in spherical shells, main beam | Exact series | 0.04 dB RMS at worst, target was 0.3 |
+| Dish under ogives with solid walls, insertion loss | Meep | 0.11 dB at worst, target was 0.5 |
+| Dish under ogives with sheet or sandwich walls, insertion loss | Wall solved by the moment method | 0.28 dB at worst |
+| Same, shift of the tracking null | Same | 0.10 degrees at worst for a dish 3 wavelengths wide, 0.35 for one of 2 |
+| Published 7 GHz ogive with a dense wall and a metal tip, which the planner refuses | CST, read from the paper | 0.6 dB in loss and 0.8 degrees in the null at worst, targets were 0.4 and 0.2 |
 | 4x4 array on an aircraft, physical optics, main beam | Full method of moments | 0.4 dB RMS |
 | Dipole without a ground plane on the aircraft, main beam | Same | 1.2 dB RMS, 2.9 dB at worst |
 
@@ -279,9 +307,14 @@ comparison, including the missed targets, and is written by a script that measur
 - **Radome walls that reflect strongly**, such as a quarter-wave wall. The radome model was off by
   1 dB or more for some of them, so the planner refuses them. Half-wave, thin and sandwich walls
   pass if they are tuned for the band.
-- **Pointing budgets under a radome.** For a 34 degree beam, boresight error was wrong by up to 1
+- **Pointing budgets for arrays under a radome.** For a 34 degree beam, boresight error was wrong by up to 1
   degree under domes, which can be more than the true value, and by up to 4 degrees under an ogive
-  with a dense wall. Treat it as a trend unless the wall is thin enough to be solved as a sheet.
+  with a dense wall. Treat it as a trend unless the wall is thin enough to be solved as a sheet. For dishes, use
+  `null_shift_deg`, which comes with its own error.
+- **What a real antenna does to waves the radome sends back.** Dishes and imported antennas let them pass.
+- **Life-size airliner noses and weather domes.** The planner estimates ten minutes for a dish 6 wavelengths wide in a
+  nose, at five gimbal positions. For one 9 wide it estimates 50, past its default limit of 30, and beyond 15 the mesh of
+  the nose is too large.
 - **Very small changes in match under a radome.** Changes in S below about 0.01 are not resolved.
 - **Shadowed directions on large platforms.** Physical optics has no edge diffraction or creeping
   waves. Behind the aircraft it was off by a median of up to 13 dB.
@@ -313,9 +346,11 @@ the command. The scan report shows this instead of assuming the beam went where 
 
 ```bash
 uv sync --all-extras --group dev
-uv run pytest                                  # about eight minutes; -m "not slow" for less
+uv run pytest                                  # about twenty minutes; -m "not slow" for less
 uv run python scripts/validation_report.py     # rewrites docs/validation.md
 ```
 
 MIT licence. NEC2 (through `necpp`) and gmsh are GPL; the first is used only by the tests and the
-second only by the optional `cad` extra.
+second only by the optional `cad` extra. Meep, also GPL, ran separately, and only its numbers are here.
+
+To cite EdgeCEM, use [CITATION.cff](https://github.com/jman4162/EdgeCEM/blob/main/CITATION.cff) with the version you ran.

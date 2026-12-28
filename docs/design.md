@@ -1,5 +1,7 @@
 # Design notes
 
+The equations are in [methods](methods.md) and the measured errors in [validation](validation.md).
+
 ## What a problem is split into
 
 | Part | Solver | Coupling to the rest |
@@ -7,6 +9,8 @@
 | Array, with its ground plane | Method of moments (MoM) | Full, between all elements |
 | Radome | Locally flat layered wall, iterated with the array | Two-way with the array |
 | Radome, electrically thin | Impedance sheet in the array's matrix | Full |
+| Dish or imported antenna | Its field is given | None: waves that come back pass through it |
+| Radome in front of a given field | Locally flat layered wall with first-order terms | One-way, and with itself |
 | Platform, large | Physical optics (PO) | One-way: the platform sees the array and radome |
 | Platform, small or close | The array's matrix | Full |
 
@@ -70,6 +74,41 @@ on the field reflected by the flat wall:
 The limits were fitted to closed shells of 18 walls, 13 of which pass, and are not derived from
 theory. `cover` warns outside them and the planner refuses.
 
+## Antennas whose field is given
+
+`FixedAntenna` stands for a dish or an imported antenna. It offers what a solved array offers, so scans, pictures and the
+planner treat both alike, with these differences:
+
+- A gimbal turns the whole antenna. Each position is a set of ports of its own, and only those positions exist.
+  Asking for another beam is an error everywhere, and the viewer has buttons in place of a slider.
+- A dish has four quadrants, which give the sum beam and two difference beams at each position. `null_shift_deg` is the
+  shift of their null. `boresight_error_deg`, the shift of the beam's peak, is still reported and marked unreliable.
+- Waves that the radome returns pass through. What reaches the ports is found by reciprocity, so there is a standing-wave
+  ratio, but there are no S-parameters of the antenna itself and no Touchstone file.
+- `cover_fixed` uses the wall with first-order terms, `cover` does not. Adding it to `cover` would change every result
+  for arrays and needs its own validation.
+
+The planner takes them only inside the range that was compared with other solutions, in wavelengths:
+
+| Limit | Dome | Ogive | Flat |
+|---|---|---|---|
+| Stated error of the wall | 0.1 dB | 0.3 dB | 0.3 dB |
+| Error of the null, share of the beamwidth | 0.5% | 1.5% | 1% |
+| Least radius | 2.2 | 1.8 | |
+| Greatest length over radius | | 2.5 | |
+| Greatest gimbal angle | 60° | 60° | 45° |
+
+Every shape needs 0.5 of room between the antenna and the wall at every position, an antenna at least 2 across, a wall at
+most 0.32 thick, and a radome that all of the beam meets: every ray from the antenna along the beam must hit it. The limits on
+reflection are those for arrays. Together with a platform they are refused, because nothing was checked.
+
+A published 7 GHz ogive shows what lies beyond the limits. It breaks three of them, and there the null's shift was wrong by
+up to 0.8 degrees ([validation](validation.md)). That comparison is also the only one with a metal tip, so metal tips stay out
+of problem files: `Radome.ogive(metal_tip=...)` exists in the library, for `cover_fixed` alone, and always warns.
+
+An imported field must pass `NearField.check`. If the opposite time convention would leave less than twice as much field
+inside the surface, the data does not tell which one it has, and the planner refuses.
+
 ## Physical optics
 
 `J = 2 n × H` on triangles that an unobstructed ray reaches from the element. No edge
@@ -82,7 +121,9 @@ computed afterwards and reported as `platform_reaction`, because the S-parameter
 points, so the field is wrong close to them, and inside a radome wall there is none: the wall is
 replaced by currents on its middle surface. Such places hold NaN, so no program can draw them by
 mistake. The band reaches the largest of 0.15 wavelengths, the mean mesh edge and half the wall's
-thickness from every surface that carries current. Solid bodies are hidden whole, also when a fin or
+thickness from every surface that carries current. For a given antenna it reaches 1.5 times the distance between its
+sources, where the field was within 2% of the peak; at the distance itself it was off by up to 13%. For a dish that is
+0.19 wavelengths. For an imported antenna the whole inside of its surface is hidden too. Solid bodies are hidden whole, also when a fin or
 another loose sheet stands on them. A body with walls inside its skin is refused, because inside and
 outside cannot be told apart there.
 
@@ -124,7 +165,8 @@ of a run inside a copy of that page.
 - Labels come first: the page refuses a result without status, label, expected error and failed checks,
   and shows the label above every view. There is no way to hide it.
 - Any beam can be steered to, but the planner checked only the scanned angles. Outside them the page and
-  `edgecem render` say that nobody checked this beam, and mark it like a suspect result.
+  `edgecem render` say that nobody checked this beam, and mark it like a suspect result. A dish on a gimbal has only
+  the positions that were solved.
 - The page leaves out the paths of the files a run wrote and the folder of an imported platform.
 - Cells without a trustworthy field have no value in the file, so the page cannot draw one.
 - Near fields and the patterns over the whole sphere are rounded to 16 bits. The cuts, from which gains
@@ -201,6 +243,8 @@ Distances are in wavelengths at the lowest frequency, and from the face of a rad
 | MoM | 0.2 dB | memory, mesh-size or time limit exceeded |
 | Thin-sheet radome | 0.3 dB | the sheet's transmission is off by more than 0.07 up to the commanded scan angle (at least 60°), or it touches the array |
 | Locally flat radome | 0.6 dB; 0.8 dB for ogives and for domes of radius below 2 | the wall reflects too much (above), closer than 0.5 to the array, radius below 1.5 (ogive 1.8), flat panel smaller than the array, or dome rim inside the commanded scan |
+| Given aperture field, or imported near field | 0.1 dB | see above |
+| Locally flat radome with first-order terms, only with those two | 0.1 dB for domes, 0.3 dB otherwise | see above |
 | PO platform | 0.7 dB; 1.5 dB unless a ground plane reaches 0.1 beyond the outer cells | closer than 0.5 to the array, smaller than 3 by 1.5, within 75° of broadside, or within 30° of any commanded scan beam |
 
 Whatever the solver, a mounting is refused when the array or radome is inside a closed platform,
@@ -261,6 +305,15 @@ to about 2 GB. It needs an iterative solver and separate handling of the ground 
   radome codes. `edgecem.verify.shell` follows the proposal. It handles several layers and gets
   there by reciprocity, from the field a plane wave produces at the dipole. The two have not been
   compared number by number.
+- J. W. Jordan and B. L. Cannon, *Discretized Aperture Integration, Surface Integration Analysis of
+  Airborne Radomes*, ACES Journal 31(3), 210, 2016
+  ([PDF](https://journals.riverpublishers.com/index.php/ACES/article/download/10177/8491/31849)). A
+  wall model of the same family as `cover_fixed`: antenna and wall in groups, each pair with its own
+  direction of travel, and bounces between the walls. Ours adds the first-order term.
+- B. L. Cannon and J. W. Jordan, *Integration of an Equivalent Aperture Method into Full-wave
+  Electromagnetic Simulation of Airborne Radomes*, ACES Journal 31(5), 473-480, 2016
+  ([abstract](https://journals.riverpublishers.com/index.php/ACES/article/view/10097)). The CST
+  solution of the published ogive in [validation](validation.md).
 - T. Betcke and M. W. Scroggs, *Bempp-cl: A fast Python based just-in-time compiling boundary
   element library*, Journal of Open Source Software 6(59), 2879, 2021.
 - T. C. A. Molteno, *NEC2++: An NEC-2 compatible Numerical Electromagnetics Code*, Electronics

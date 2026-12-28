@@ -20,6 +20,16 @@
   uncertainties or from a CSV file (`edgecem.materials`). The planner refuses frequencies outside them.
 - `edgecem wall --tolerance` and `edgecem.tolerance`: extremes of loss and phase when layers are not
   exactly as designed. The local app draws them as a band.
+- Dishes and rectangular apertures on a gimbal, and antennas imported as a near field, with and without a radome
+  (`aperture` and `near_field` in a problem; `edgecem.apertures`, `edgecem.fixed`). Results include the shift of the
+  monopulse null with its error. `edgecem example --antenna aperture` writes one to start from.
+- `edgecem nearfield` and the MCP tool `edgecem_near_field` check a near field and refuse one that cannot be that of an
+  antenna. They read a documented CSV file and HFSS near-field files.
+- A wall model with first-order terms for those antennas (`edgecem.walls`), compared with exact shells, Meep and
+  full-wave sheets. Results of `cover` for arrays are unchanged.
+- Ogives with a metal tip (`Radome.ogive(metal_tip=...)`), for `cover_fixed` only and with a warning. The planner does
+  not offer them, because the one published case that was compared missed its targets.
+- A page with the equations, two tutorials, and `CITATION.cff`.
 - `summary.json` records package versions and a hash of the problem. Numbers that are not finite are
   written as null, which JSON allows, instead of NaN.
 
