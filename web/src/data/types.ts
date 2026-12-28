@@ -58,6 +58,8 @@ export interface Plane {
   components: string[];
   /** (groups, components, rows, columns), complex. */
   basis: NdArray;
+  /** Only the first half of the groups is stored; see `unfold` in decode.ts. */
+  mirrored?: boolean;
 }
 
 export type Case = 'covered' | 'bare';
@@ -87,6 +89,7 @@ export interface WallResponse {
 }
 
 export interface View extends Labels {
+  scan: { theta_deg: number[]; phi_deg: number[] };
   notes: string[];
   software: Record<string, string>;
   problem_sha256: string;
@@ -113,6 +116,8 @@ export interface EffectRow {
   boresight_error_deg: number | null;
   sidelobe_bare_db: number | null;
   sidelobe_covered_db: number | null;
+  worst_vswr_bare: number | null;
+  worst_vswr_covered: number | null;
 }
 
 export interface Domain {
@@ -155,28 +160,49 @@ export interface Run {
   problem: Record<string, unknown>;
 }
 
-/** One radome solved in advance for Explore mode. */
+export type Shape = 'dome' | 'nose';
+export type Construction = 'solid' | 'sandwich';
+
+/** One radome solved in advance for Explore mode, by scripts/build_gallery.py. */
 export interface Design extends Labels {
-  id: string;
-  shape: 'dome' | 'nose' | 'none';
-  construction: 'none' | 'solid' | 'sandwich';
-  /** The thickness that the slider changes, in metres: the wall, or the foam. */
+  shape: Shape;
+  construction: Construction;
+  /** The thickness that the slider changes, in metres: the whole wall, or only the foam. */
   thickness_m: number;
   layers: WallLayer[];
-  /** Inside the range where the solver was checked. */
-  checked: boolean;
-  why_not: string[];
-  outline: { inner: NdArray; outer: NdArray; between: NdArray[] };
   plane: Plane;
-  /** Peak gain against steering angle, minus the array without a radome, in decibels. */
-  strength: { theta_deg: number[]; loss_db: number[]; bend_deg: (number | null)[] };
+  /** Drop in peak gain caused by the radome, for each angle in `steer_deg`. */
+  loss_db: number[];
+}
+
+export interface Drawn {
+  radius_m: number;
+  length_m?: number;
+  /** Middle of the wall from the rim to the tip, and its outward normals, as (s, z) pairs. */
+  outline: NdArray;
+  normals: NdArray;
+  /** The field of the array alone, in the same window. */
+  bare: Plane;
 }
 
 export interface Explore {
   frequency_hz: number;
   software: Record<string, string>;
-  array: { width_m: number; spacing_m: number; elements: number };
-  materials: Record<string, { name: string; eps_r: number; loss_tangent: number }>;
+  source: string;
+  array: {
+    nx: number;
+    ny: number;
+    spacing_m: number;
+    ground_spacing_m: number;
+    bounds_m: [number[], number[]];
+  };
+  materials: {
+    glass: { eps_r: number; loss_tangent: number };
+    foam: { eps_r: number; loss_tangent: number };
+    skin_m: number;
+  };
+  steer_deg: number[];
+  shapes: Record<Shape, Drawn>;
   designs: Design[];
 }
 

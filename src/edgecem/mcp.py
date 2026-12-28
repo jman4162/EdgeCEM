@@ -21,6 +21,7 @@ from edgecem.bundle import check_fields
 from edgecem.jobs import JobManager, solver_slot
 from edgecem.problem import LayerSpec, Problem
 from edgecem.render import render
+from edgecem.report import write_report
 from edgecem.tools import EXAMPLE, capabilities, wall_response  # noqa: F401 - as in 0.1
 
 if TYPE_CHECKING:
@@ -59,7 +60,8 @@ def create_server(workspace: str | Path) -> FastMCP:
             "refuses problems it cannot solve to the stated accuracy_db. Report expected_error_db "
             "and any failed_checks with the numbers; a status of 'suspect' means do not rely "
             "on them. For runs of more than a minute use edgecem_start_run and then "
-            "edgecem_run_status. edgecem_render draws a finished run."
+            "edgecem_run_status. edgecem_render draws a finished run; "
+            "edgecem_report writes a page that a person can explore."
         ),
     )
 
@@ -95,6 +97,18 @@ def register_tools(
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
             raise ValueError("run_id may hold only letters, digits, - and _, up to 64")
         return write_path(run_id)
+
+    def finished(run_id: str) -> Path:
+        """Folder of a run whose results belong to its latest problem."""
+        folder = run_folder(run_id)
+        if jobs.busy(folder):
+            raise ValueError(f"run {run_id!r} is still running")
+        if (state := jobs.unfinished(folder)) is not None:
+            raise ValueError(
+                f"the latest run {run_id!r} was {state}, so any results in its folder belong "
+                "to an earlier problem and are not drawn; run it again, or draw another run_id"
+            )
+        return folder
 
     def localize(problem: Problem) -> Problem:
         data = problem.to_dict()
@@ -227,16 +241,8 @@ def register_tools(
         """
 
         def work() -> dict[str, Any]:
-            folder = run_folder(run_id)
-            if jobs.busy(folder):
-                raise ValueError(f"run {run_id!r} is still running")
-            if (state := jobs.unfinished(folder)) is not None:
-                raise ValueError(
-                    f"the latest run {run_id!r} was {state}, so any results in its folder belong "
-                    "to an earlier problem and are not drawn; run it again, or draw another run_id"
-                )
             return render(
-                folder,
+                finished(run_id),
                 view,
                 theta_deg=theta_deg,
                 phi_deg=phi_deg,
@@ -245,6 +251,15 @@ def register_tools(
             )
 
         return await _guard(work)
+
+    @server.tool()
+    async def edgecem_report(run_id: str) -> dict[str, Any]:
+        """Write ``report.html`` in a finished run's folder and return the path.
+
+        The page is for people: it opens from disk, needs no network, and shows the wave, the
+        pattern, the wall, the scan and the evidence. Give the path together with the ``label``.
+        """
+        return await _guard(lambda: write_report(finished(run_id)))
 
     @server.tool()
     async def edgecem_wall_response(

@@ -30,7 +30,9 @@ export function steeringWeights(
   const out = new Float64Array(2 * n);
   for (let i = 0; i < n; i++) {
     const path =
-      at(positions, 3 * i) * d[0] + at(positions, 3 * i + 1) * d[1] + at(positions, 3 * i + 2) * d[2];
+      at(positions, 3 * i) * d[0] +
+      at(positions, 3 * i + 1) * d[1] +
+      at(positions, 3 * i + 2) * d[2];
     out[2 * i] = Math.cos(k * path) / Math.sqrt(n);
     out[2 * i + 1] = -Math.sin(k * path) / Math.sqrt(n);
   }
@@ -69,7 +71,12 @@ function gain(theta: Float64Array, phi: Float64Array): Float64Array {
   return out;
 }
 
-export function cutGain(pattern: Pattern, cut: Cut, frequency: number, theta: number): Float64Array {
+export function cutGain(
+  pattern: Pattern,
+  cut: Cut,
+  frequency: number,
+  theta: number,
+): Float64Array {
   const w = steeringWeights(pattern.positions, frequency, theta, cut.phi_deg);
   return gain(combine(cut.f_theta, w), combine(cut.f_phi, w));
 }

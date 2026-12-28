@@ -93,6 +93,9 @@ dev = [
   { include-group = "crosscheck" },
 ]
 
+[tool.hatch.build]
+artifacts = ["src/edgecem/web/viewer.html"] # built from web/ and not in git
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/edgecem"]
 

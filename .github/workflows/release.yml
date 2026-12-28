@@ -22,10 +22,38 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest -m "not slow"
 
-  build:
+  web:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+      - run: pnpm test
+        working-directory: web
+      - run: pnpm build
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: viewer
+          path: src/edgecem/web/viewer.html
+
+  build:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: viewer
+          path: src/edgecem/web
       - uses: astral-sh/setup-uv@v7
       - name: the tag must match the version in pyproject.toml
         run: test "v$(uv version --short)" = "$GITHUB_REF_NAME"
@@ -39,6 +67,8 @@ jobs:
           clean/bin/edgecem-mcp --help
           clean/bin/edgecem example > problem.json
           clean/bin/edgecem plan problem.json
+          clean/bin/edgecem explore
+          clean/bin/edgecem report smoke-run
       - uses: actions/upload-artifact@v4
         with:
           name: dist

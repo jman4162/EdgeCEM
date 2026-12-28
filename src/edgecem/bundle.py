@@ -62,8 +62,9 @@ CONVENTION = {
     "cuts": "signed theta; negative values lie on the far side, and unit vectors turn with it",
     "missing": "NaN marks places where the solver has no trustworthy field",
 }
-_NOTE = (
-    "The expected error is for the main-beam gain. Near fields and wall maps have no stated error."
+_NOTES = (
+    "The expected error is for the main-beam gain. Near fields and wall maps have no stated error.",
+    "EdgeCEM has been compared with exact solutions and other solvers, not with a measurement.",
 )
 
 
@@ -130,7 +131,8 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
     clear_view(folder)
     (folder / _FOLDER).mkdir(exist_ok=True)
 
-    notes, files = [_NOTE], []
+    notes: list[str] = list(_NOTES)
+    files = []
     meshes: dict[str, Any] = {}
     parts = {
         "array": geometry.array.mesh,

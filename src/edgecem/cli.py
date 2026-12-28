@@ -187,6 +187,17 @@ def _report(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     return (OK if reply["status"] == "ok" else SUSPECT), reply
 
 
+def _explore(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    from edgecem.report import write_explore
+
+    try:
+        reply = write_explore(args.out)
+    except (ValueError, OSError) as error:
+        raise _InputError(str(error)) from error
+    _say(f"wrote {reply['file']} ({reply['megabytes']} MB); open it in a browser")
+    return OK, reply
+
+
 def _numbers(text: str) -> list[float]:
     try:
         return [float(x) for x in text.split(",")]
@@ -254,6 +265,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("folder", type=Path, help="folder written by 'edgecem run'")
     sub.add_argument("--out", type=Path, help="HTML file (default: report.html in the run folder)")
     sub.add_argument("--no-explore", action="store_true", help="leave out Explore mode")
+    sub = command("explore", _explore, "write a page of radomes to play with; nothing is solved")
+    sub.add_argument("--out", type=Path, default=Path("explore.html"), help="HTML file")
     sub = command("mcp", None, "serve these tools to an agent over standard input and output")
     sub.add_argument("--workspace", help="folder the agent may use (default: as edgecem-mcp)")
     return parser

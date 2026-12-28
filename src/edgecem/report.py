@@ -21,7 +21,7 @@ from numpy.typing import NDArray
 from edgecem.bundle import check_labels, load_view
 from edgecem.results import plain
 
-_SLOT = '<script type="application/json" id="edgecem-payload">null</script>'
+_SLOT = re.compile(r'(<script type="application/json" id="edgecem-payload">)\s*null\s*(</script>)')
 _SCRIPT = re.compile(r"<script type=\"module\"[^>]*>(.*?)</script>", re.DOTALL)
 _KINDS = {"f4": "<f4", "f8": "<f8", "u4": "<u4", "c8": "<c8"}
 
@@ -54,12 +54,15 @@ class Pack:
         return entry
 
     def walk(self, node: Any, rounded: dict[str, int]) -> Any:
-        """Copy nested data with each array stored; ``rounded`` gives bits for some keys."""
+        """Copy nested data with each array stored; ``rounded`` gives bits for some keys.
+
+        Nothing under ``cuts`` is rounded: those are the numbers that people read off.
+        """
         if isinstance(node, dict):
             return {
                 k: self.add(v, rounded.get(k))
                 if isinstance(v, np.ndarray)
-                else self.walk(v, rounded)
+                else self.walk(v, {} if k == "cuts" else rounded)
                 for k, v in node.items()
             }
         if isinstance(node, (list, tuple)):
@@ -76,8 +79,8 @@ class Pack:
 def payload(folder: str | Path, explore: bool = True) -> dict[str, Any]:
     """What the viewer needs to show the run in ``folder``, as JSON-compatible data.
 
-    Near fields are rounded to 16 bits, which moves them by at most 1/65000 of their peak. All
-    else is exact. ``explore`` adds the radomes solved in advance for the viewer's Explore mode.
+    Near fields and the patterns over the whole sphere are rounded to 16 bits, which moves them
+    by at most 1/65000 of their peak. All else is exact, the cuts of the patterns included. ``explore`` adds the radomes solved in advance for the viewer's Explore mode.
     """
     folder = Path(folder)
     view = load_view(folder)
@@ -91,15 +94,14 @@ def payload(folder: str | Path, explore: bool = True) -> dict[str, Any]:
     out = {
         "kind": "edgecem-payload",
         "version": 1,
-        "run": plain(pack.walk(run, {"basis": 16})),
+        "run": plain(pack.walk(run, {"basis": 16, "f_theta": 16, "f_phi": 16})),
         "explore": None,
         "blobs": {"run": pack.text()},
     }
     if explore:
         gallery = _gallery()
-        if gallery is not None:
-            out["explore"] = gallery["explore"]
-            out["blobs"]["explore"] = gallery["blob"]
+        out["explore"] = gallery["explore"]
+        out["blobs"]["explore"] = gallery["blob"]
     return out
 
 
@@ -111,9 +113,7 @@ def write_report(
     ``out`` defaults to ``report.html`` in the run folder.
     """
     folder = Path(folder)
-    path = folder / "report.html" if out is None else Path(out)
-    if path.suffix.lower() not in (".html", ".htm"):
-        raise ValueError(f"reports are HTML files; {path.name!r} does not end in .html")
+    path = _html(folder / "report.html" if out is None else out)
     data = payload(folder, explore)
     page = embed(viewer(), data)
     path.write_text(page, encoding="utf-8")
@@ -122,6 +122,28 @@ def write_report(
         "file": str(path),
         "megabytes": round(len(page.encode()) / 1e6, 2),
         **{k: view[k] for k in ("status", "label", "expected_error_db", "failed_checks", "notes")},
+    }
+
+
+def write_explore(out: str | Path = "explore.html") -> dict[str, Any]:
+    """Write a page with only the radomes solved in advance, to learn from and play with."""
+    path = _html(out)
+    gallery = _gallery()
+    data = {
+        "kind": "edgecem-payload",
+        "version": 1,
+        "run": None,
+        "explore": gallery["explore"],
+        "blobs": {"explore": gallery["blob"]},
+    }
+    page = embed(viewer(), data)
+    path.write_text(page, encoding="utf-8")
+    designs = gallery["explore"]["designs"]
+    return {
+        "file": str(path),
+        "megabytes": round(len(page.encode()) / 1e6, 2),
+        "designs": len(designs),
+        "outside_checked_range": sum(d["status"] != "ok" for d in designs),
     }
 
 
@@ -138,7 +160,7 @@ def viewer() -> str:
 
 def embed(page: str, data: dict[str, Any] | None) -> str:
     """Place data in the viewer page, together with a policy that allows nothing else to run."""
-    if page.count(_SLOT) != 1:
+    if len(_SLOT.findall(page)) != 1:
         raise ValueError("the viewer page has no single place for its data")
     scripts = _SCRIPT.findall(page)
     hashes = " ".join(
@@ -153,17 +175,22 @@ def embed(page: str, data: dict[str, Any] | None) -> str:
     text = json.dumps(data, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
     meta = f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
     page = page.replace("<head>", f"<head>\n{meta}", 1)
-    return page.replace(_SLOT, _SLOT.replace("null", text))
+    return _SLOT.sub(lambda slot: slot[1] + text + slot[2], page)
 
 
 def _json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
-def _gallery() -> dict[str, Any] | None:
+def _html(path: str | Path) -> Path:
+    path = Path(path)
+    if path.suffix.lower() not in (".html", ".htm"):
+        raise ValueError(f"pages are HTML files; {path.name!r} does not end in .html")
+    return path
+
+
+def _gallery() -> dict[str, Any]:
     source = files("edgecem") / "web" / "gallery.json"
-    if not source.is_file():
-        return None
     data: dict[str, Any] = json.loads(source.read_text(encoding="utf-8"))
     for design in data["explore"]["designs"]:
         check_labels(design)

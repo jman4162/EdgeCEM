@@ -1,2 +1,5 @@
 node_modules/
 dist/
+e2e/pages/
+test-results/
+playwright-report/

@@ -33,7 +33,7 @@ TARGET = Path(__file__).resolve().parent.parent / "src" / "edgecem" / "web" / "g
 F = 10e9
 LAM = C0 / F
 PHI = 90.0  # the dipoles lie along x, so E points straight across this plane
-STEER = list(range(0, 51, 5))
+STEER = list(range(51))
 # Error of a quarter-wave shell against the exact series, which docs/validation.md gives as at
 # most 1.41 dB. Walls refused for their reflection have no other measurement.
 REFUSED_ERROR_DB = 1.5
@@ -73,7 +73,7 @@ def problem(shape: str, construction: str, thickness: float) -> dict[str, Any]:
         "frequencies_hz": [F],
         "array": ARRAY,
         "radome": {**SHAPES[shape], "layers": layers(construction, thickness)},
-        "scan": {"theta_deg": STEER, "phi_deg": [PHI]},
+        "scan": {"theta_deg": [0, STEER[-1]], "phi_deg": [PHI]},
         "accuracy_db": 1.5,
     }
 
@@ -122,7 +122,7 @@ class Bench:
             "approximate": True,
             "failed_checks": [] if reason is None else [reason],
             "plane": self.plane(result, shape, radome),
-            "loss_db": report.insertion_loss.tolist(),
+            "loss_db": np.round(report.insertion_loss, 4).tolist(),
         }
 
     def plane(self, result: Any, shape: str, radome: Any = None) -> dict[str, Any]:

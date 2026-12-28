@@ -3,8 +3,9 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/', 'node_modules/'] },
+  { ignores: ['dist/', 'node_modules/', 'e2e/pages/'] },
   js.configs.recommended,
+  { files: ['*.mjs'], languageOptions: { globals: { URL: 'readonly' } } },
   ...tseslint.configs.recommendedTypeChecked,
   {
     languageOptions: {
@@ -16,5 +17,5 @@ export default tseslint.config(
     plugins: { 'react-hooks': reactHooks },
     rules: reactHooks.configs.recommended.rules,
   },
-  { files: ['**/*.js'], ...tseslint.configs.disableTypeChecked },
+  { files: ['**/*.{js,mjs}'], ...tseslint.configs.disableTypeChecked },
 );

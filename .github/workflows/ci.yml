@@ -51,10 +51,48 @@ jobs:
       # the slow marker needs more memory and time than a hosted runner has to spare
       - run: uv run pytest -m "not slow"
 
-  package:
+  web:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+      - run: pnpm lint
+        working-directory: web
+      - run: pnpm test
+        working-directory: web
+      - run: pnpm build
+        working-directory: web
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv run --no-dev python scripts/e2e_pages.py
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
+        working-directory: web
+      - run: pnpm e2e
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: viewer
+          path: src/edgecem/web/viewer.html
+
+  package:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: viewer
+          path: src/edgecem/web
       - uses: astral-sh/setup-uv@v7
       - run: uv build
       - run: uvx twine check --strict dist/*
@@ -66,3 +104,5 @@ jobs:
           clean/bin/edgecem-mcp --help
           clean/bin/edgecem example > problem.json
           clean/bin/edgecem plan problem.json
+          clean/bin/edgecem explore
+          clean/bin/edgecem report smoke-run

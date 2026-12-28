@@ -17,9 +17,13 @@ build/
 coverage.xml
 htmlcov/
 
+# Built from web/ with 'pnpm build'
+src/edgecem/web/viewer.html
+
 # Simulation outputs
 runs/
 examples/output/
+smoke-run/
 *.nbi
 *.nbc
 

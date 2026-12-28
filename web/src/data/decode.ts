@@ -1,6 +1,6 @@
 /** Turns the payload that Python embeds into typed arrays, and refuses it if it is unlabelled. */
 
-import type { Explore, Payload, Run, View } from './types';
+import type { Explore, Payload, Plane, Run, View } from './types';
 
 export interface NdArray {
   /** Real values, or pairs of real and imaginary parts when `complex` is set. */
@@ -87,6 +87,36 @@ export function checkLabels(what: Partial<View>): void {
     (typeof what.approximate !== 'boolean' && 'whether it is approximate') ||
     (!Array.isArray(what.failed_checks) && 'failed checks');
   if (fault) throw new Error(`This result does not state its ${fault}, so it is not shown.`);
+}
+
+/**
+ * Writes out a plane that was stored as half of its groups. The array is symmetric, so group
+ * n-1-i is the mirror image of group i from left to right.
+ */
+export function unfold(plane: Plane): Plane {
+  if (!plane.mirrored) return plane;
+  const [half = 0, parts = 0, rows = 0, columns = 0] = plane.basis.shape;
+  const groups = plane.offsets.shape[0] ?? 0;
+  if (groups !== 2 * half) throw new Error('a mirrored field needs an even number of groups');
+  const size = 2 * parts * rows * columns;
+  const from = plane.basis.data;
+  const data = new Float32Array(groups * size);
+  data.set(from);
+  for (let g = 0; g < half; g++) {
+    const to = (groups - 1 - g) * size;
+    for (let line = 0; line < parts * rows; line++) {
+      for (let c = 0; c < columns; c++) {
+        const [source, target] = [2 * (line * columns + c), 2 * ((line + 1) * columns - 1 - c)];
+        data[to + target] = from[g * size + source] ?? NaN;
+        data[to + target + 1] = from[g * size + source + 1] ?? NaN;
+      }
+    }
+  }
+  return {
+    ...plane,
+    mirrored: false,
+    basis: { data, shape: [groups, parts, rows, columns], complex: true },
+  };
 }
 
 export interface Loaded {

@@ -172,11 +172,29 @@ Every picture carries the run's label: whether its checks passed, the expected e
 are approximate. The `pattern` view can steer to any angle, and `wall` colours the radome by angle of
 incidence, loss or phase. The run folder also holds `view.json` and raw arrays for other viewers.
 
+## Look at a run in a browser
+
+```bash
+edgecem report result       # writes result/report.html
+edgecem explore             # writes explore.html; needs no run
+```
+
+`report.html` is one file that opens from disk with no network and no installation, so it can be sent to
+someone or opened on a tablet. It shows the moving wave with and without the radome, the pattern in 3D and
+as a cut, the loss of the wall against angle and frequency, the scan results, and the evidence behind the
+expected error. Turn the beam and the wave, pattern, gain and loss follow at once: the page adds up what
+the solver found for each element and solves nothing itself.
+
+The Explore part is for people new to radomes, from about 11 years old. It holds 48 radomes solved in
+advance. Make a wall thicker and watch it trap the beam, then let it out again at half a wave; build a
+sandwich; steer the beam; compare a dome with a nose cone; then design one. Walls that the planner would
+refuse are included, because they show what a bad wall does, and they are marked as a rough guide.
+
 ## Use it from an AI agent
 
 `edgecem-mcp` (or `edgecem mcp`) serves these tools over the Model Context Protocol: list the solvers
 and their measured errors, plan, run, look up the transmission of a layered wall, start a run in the
-background, follow or cancel it, and draw a finished run. It reads and writes files only inside its
+background, follow or cancel it, draw a finished run, and write its `report.html`. It reads and writes files only inside its
 workspace folder. Solutions started by the server or by the `edgecem` command take turns, one at a time
 for each user, because each may need most of the memory.
 
