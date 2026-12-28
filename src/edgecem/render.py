@@ -13,8 +13,9 @@ from typing import Any
 
 import numpy as np
 
-from edgecem.bundle import load_view
+from edgecem.bundle import load_view, plane_beam
 from edgecem.constants import ETA0, wavelength
+from edgecem.fields import FieldSlice
 from edgecem.results import FloatArray, db10, directions
 
 VIEWS = ("wave", "magnitude", "pattern", "wall")
@@ -85,8 +86,8 @@ def draw(
     view : {"wave", "magnitude", "pattern", "wall"}
         The wave at one instant, its strength, a cut of the gain, or the radome wall.
     theta_deg, phi_deg : float, optional
-        The beam, by default the first one scanned. ``"pattern"`` can steer to any theta because
-        it adds up the elements; the others need a beam that was scanned.
+        The beam, by default the first one scanned. Any theta will do in a scanned phi plane,
+        because the elements are added up; only ``"wall"`` needs a beam that was scanned.
     frequency_hz : float, optional
         By default the first frequency of the run.
     quantity : {"incidence", "loss", "phase"}
@@ -191,32 +192,35 @@ def _draw_plane(
     phi: float | None,
     view: str,
 ) -> tuple[float, float]:
-    if not at["slices"]:
+    if not at["planes"]:
         raise ValueError("this run has no near fields; run it again with --fields")
-    slices = _pick(at["slices"], theta, phi)
-    plain = slices[-1]  # without the radome if there is one: it sets the scale for both
-    size = plain["magnitude"][np.isfinite(plain["magnitude"])]
-    values: Callable[[dict[str, Any]], FloatArray]
+    planes = _saved_planes(at["planes"], phi)
+    theta = _within(data["scan"]["theta_deg"][0] if theta is None else theta)
+    slices = [(p["case"], plane_beam(p, at["frequency_hz"], theta)) for p in planes]
+    plain = slices[-1][1]  # without the radome if there is one: it sets the scale for both
+    size = plain.magnitude(0)[plain.valid]
+    pole = plain.polarization(0)
+    values: Callable[[FieldSlice], FloatArray]
     if view == "wave":
         top = float(np.percentile(size, 97))
         low, cmap = -top, _colormap(_POLES)
-        words = f"electric field at one instant, {plain['polarization']} (V/m, 0.5 W incident)"
-        values = lambda s: np.real(s["wave"])
+        words = f"electric field at one instant, {pole} (V/m, 0.5 W incident)"
+        values = lambda s: np.real(s.wave(0, pole))
     else:
         top = float(20 * np.log10(np.percentile(size, 99.5)))
         low, cmap = top - 40, _colormap(_RAMP)
         words = "electric field strength (dB relative to 1 V/m, 0.5 W incident)"
-        values = lambda s: 20 * np.log10(np.maximum(s["magnitude"], 1e-30))
-    scale, unit = (1e3, "mm") if np.ptp(plain["a"]) < 2 else (1.0, "m")
+        values = lambda s: 20 * np.log10(np.maximum(s.magnitude(0), 1e-30))
+    scale, unit = (1e3, "mm") if np.ptp(plain.a) < 2 else (1.0, "m")
     panels = figure.subplots(1, len(slices), sharey=True, squeeze=False)[0]
     panels[0].set_ylabel(f"z ({unit})", color=_MUTED, fontsize=9)
     # as tall as the panels need, so that no empty band is left above and below them
-    shape = np.ptp(plain["b"]) / np.ptp(plain["a"])
+    shape = np.ptp(plain.b) / np.ptp(plain.a)
     figure.set_size_inches(10, float(np.clip(8.6 / len(slices) * shape + 1.9, 4, 11)))
     image = None
-    for axes, s in zip(panels, slices, strict=True):
-        step = (s["a"][1] - s["a"][0]) / 2
-        ends = [s["a"][0] - step, s["a"][-1] + step, s["b"][0] - step, s["b"][-1] + step]
+    for axes, (case, s) in zip(panels, slices, strict=True):
+        step = s.spacing / 2
+        ends = [s.a[0] - step, s.a[-1] + step, s.b[0] - step, s.b[-1] + step]
         image = axes.imshow(
             np.ma.masked_invalid(values(s)),
             origin="lower",
@@ -227,20 +231,20 @@ def _draw_plane(
             interpolation="nearest",
         )
         for name, mesh in data["meshes"].items():
-            if name != "radome" or s["case"] == "covered":
+            if name != "radome" or case == "covered":
                 _outline(axes, mesh, s, scale)
         radome = "radome" in data["meshes"]
-        axes.set_title(_NAMES[s["case"]] if radome else "", color=_INK, fontsize=10, loc="left")
+        axes.set_title(_NAMES[case] if radome else "", color=_INK, fontsize=10, loc="left")
         axes.set_xlim(ends[0] * scale, ends[1] * scale)
         axes.set_ylim(ends[2] * scale, ends[3] * scale)
-        axes.set_xlabel(f"along phi {s['phi_deg']:g} deg ({unit})", color=_MUTED, fontsize=9)
+        axes.set_xlabel(f"along phi {s.phi_deg:g} deg ({unit})", color=_MUTED, fontsize=9)
         _style(axes)
         _scale_bar(axes, wavelength(at["frequency_hz"]) * scale)
     bar = figure.colorbar(image, ax=panels, extend="both", shrink=0.75, pad=0.01)
     bar.set_label(words, color=_MUTED, fontsize=8.5)
     bar.outline.set_visible(False)
     bar.ax.tick_params(colors=_MUTED, labelsize=8, length=0)
-    margin = max(s["margin_m"] for s in slices) * scale
+    margin = max(s.margin for _, s in slices) * scale
     panels[0].annotate(
         f"Grey: no trustworthy field, within {margin:.2g} {unit} of a surface or inside a solid",
         (0, 0),
@@ -250,15 +254,31 @@ def _draw_plane(
         color=_MUTED,
         fontsize=8,
     )
-    return float(plain["theta_deg"]), float(plain["phi_deg"])
+    return theta, plain.phi_deg
 
 
-def _outline(axes: Any, mesh: dict[str, Any], s: dict[str, Any], scale: float) -> None:
+def _saved_planes(entries: list[dict[str, Any]], phi: float | None) -> list[dict[str, Any]]:
+    """The entries of one scan plane, by default the first."""
+    phi = entries[0]["phi_deg"] if phi is None else phi
+    match = [e for e in entries if abs(e["phi_deg"] - phi) < 1e-6]
+    if not match:
+        have = ", ".join(f"phi {p:g}" for p in dict.fromkeys(e["phi_deg"] for e in entries))
+        raise ValueError(f"nothing was saved in the plane phi {phi:g}; have {have}")
+    return match
+
+
+def _within(theta: float) -> float:
+    if not abs(theta) <= 90:
+        raise ValueError("theta must lie within 90 degrees")
+    return float(theta)
+
+
+def _outline(axes: Any, mesh: dict[str, Any], s: FieldSlice, scale: float) -> None:
     """Draw where a mesh crosses the plane of a slice."""
     from matplotlib.collections import LineCollection
 
-    u, v, origin = (np.asarray(s[k], dtype=float) for k in ("u", "v", "origin"))
-    points = np.asarray(mesh["vertices"], dtype=float) - origin
+    u, v = s.u, s.v
+    points = np.asarray(mesh["vertices"], dtype=float) - s.origin
     # a tiny shift, so that no vertex lies exactly on the plane
     side = points @ np.cross(u, v) + 1e-7 * float(np.ptp(points))
     flat = np.stack([points @ u, points @ v], axis=1)
@@ -288,20 +308,13 @@ def _scale_bar(axes: Any, length: float) -> None:
 def _draw_pattern(
     figure: Any, at: dict[str, Any], theta: float | None, phi: float | None, first: float
 ) -> tuple[float, float]:
-    cuts = {case: p["cuts"] for case, p in at["patterns"].items()}
-    planes = [c["phi_deg"] for c in next(iter(cuts.values()))]
-    phi = planes[0] if phi is None else phi
-    match = [i for i, p in enumerate(planes) if abs(p - phi) < 1e-6]
-    if not match:
-        have = ", ".join(f"phi {p:g}" for p in planes)
-        raise ValueError(f"no cut at phi {phi:g} was saved; have {have}")
-    theta = first if theta is None else theta
-    if not abs(theta) <= 90:
-        raise ValueError("theta must lie within 90 degrees")
+    theta = _within(first if theta is None else theta)
+    cuts = {case: _saved_planes(p["cuts"], phi)[0] for case, p in at["patterns"].items()}
+    phi = float(next(iter(cuts.values()))["phi_deg"])
     axes = figure.subplots()
     peak = -np.inf
-    for case, per_plane in cuts.items():
-        cut, pattern = per_plane[match[0]], at["patterns"][case]
+    for case, cut in cuts.items():
+        pattern = at["patterns"][case]
         gain = cut_gain(cut, pattern["positions"], at["frequency_hz"], theta)
         peak = max(peak, float(gain.max()))
         name = _NAMES[case] if len(cuts) > 1 else "array"
@@ -328,7 +341,7 @@ def _draw_pattern(
     _style(axes)
     if len(cuts) > 1:
         axes.legend(frameon=False, labelcolor=_INK, fontsize=9, loc="upper right")
-    return theta, float(phi)
+    return theta, phi
 
 
 def cut_gain(

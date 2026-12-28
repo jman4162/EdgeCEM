@@ -19,18 +19,28 @@ import numpy as np
 from numpy.typing import NDArray
 
 from edgecem.array import ArrayBehaviour
-from edgecem.fields import FieldSlice, check_solids, default_extent, field_slice
+from edgecem.fields import (
+    FieldPlane,
+    FieldSlice,
+    check_solids,
+    default_extent,
+    element_offsets,
+    field_plane,
+)
+from edgecem.layers import LayerStack
 from edgecem.mesh import Mesh
 from edgecem.radome import wall_map
+from edgecem.results import db10
 
 if TYPE_CHECKING:
     from edgecem.planner import Outcome
 
 VERSION = 1
-MAX_BEAMS = 64  # beams with their own wall map and near field; each can take megabytes
+MAX_BEAMS = 64  # beams with their own wall map; each can take a megabyte
+_WEAK = 1e-12  # share of the peak power density below which a field component is left out
 _NAME = "view.json"
 _FOLDER = "view"
-_OWN_FILES = re.compile(r"meshes\.bin|(patterns|walls|slices)_\d+\.bin")
+_OWN_FILES = re.compile(r"(meshes|wall)\.bin|(patterns|walls|planes)_\d+\.bin")
 _DTYPES = ("<f4", "<f8", "<u4", "<c8")
 _LABELS: dict[str, type | tuple[type, ...]] = {
     "status": str,
@@ -45,6 +55,8 @@ CONVENTION = {
     "units": "SI; angles in radians except in names ending _deg",
     "far_field": "E(r) = F exp(-j k r) / r, F in volts, phase at the global origin",
     "port_wave": "an incident wave a carries |a|^2 / 2 watts",
+    "planes": "E is the sum over offsets (s, z) of exp(-j k (s sin(theta) + z cos(theta))) / "
+    "sqrt(n_ports) times basis; components along the plane (u), along z (v) and across it (v x u)",
     "steering": "a_n = exp(-j k position_n . direction) / sqrt(number of ports)",
     "complex": "pairs of real and imaginary parts",
     "cuts": "signed theta; negative values lie on the far side, and unit vectors turn with it",
@@ -102,9 +114,9 @@ def clear_view(folder: Path) -> None:
 def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> list[str]:
     """Write ``view.json`` and its arrays, and return their paths.
 
-    Meshes, embedded patterns and wall maps are always written. ``fields`` adds the near field of
-    every scan beam in its own plane, with and without the radome, which can take longer than the
-    solution itself.
+    Meshes, embedded patterns and wall maps are always written. ``fields`` adds near fields in
+    every scan plane, with and without the radome, from which any beam in that plane can be added
+    up. That can take longer than the solution itself.
     """
     folder = Path(folder)
     problem, geometry = outcome.plan.problem, outcome.plan.geometry
@@ -130,6 +142,10 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
     files.append(blob.path)
     if geometry.radome is not None:
         meshes["radome"]["thickness_m"] = geometry.radome.stack.thickness
+        meshes["radome"]["layers"] = [
+            {"thickness_m": x.thickness, "eps_r": x.eps_r, "loss_tangent": x.loss_tangent}
+            for x in geometry.radome.stack.layers
+        ]
         if len(beams) > MAX_BEAMS:
             notes.append(
                 f"No wall maps: {len(beams)} beams were scanned, the limit is {MAX_BEAMS}."
@@ -140,7 +156,7 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
         cases: dict[str, ArrayBehaviour] = {"bare": full}
         if geometry.radome is not None:
             cases = {"covered": full, "bare": outcome.without_radome[i]}
-        row: dict[str, Any] = {"frequency_hz": full.frequency, "wall_maps": [], "slices": []}
+        row: dict[str, Any] = {"frequency_hz": full.frequency, "wall_maps": [], "planes": []}
         with _Blob(folder, f"patterns_{i}.bin") as blob:
             row["patterns"] = {k: _patterns(blob, r, beams) for k, r in cases.items()}
         files.append(blob.path)
@@ -155,9 +171,9 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
                     row["wall_maps"].append(entry)
             files.append(blob.path)
         if fields:
-            with _Blob(folder, f"slices_{i}.bin") as blob:
+            with _Blob(folder, f"planes_{i}.bin") as blob:
                 for phi in dict.fromkeys(problem.scan.phi_deg):
-                    row["slices"] += _slices(blob, cases, geometry, problem.scan.theta_deg, phi)
+                    row["planes"] += _planes(blob, cases, geometry, phi)
             files.append(blob.path)
         rows.append(row)
 
@@ -177,6 +193,10 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
         "meshes": meshes,
         "frequencies": rows,
     }
+    if geometry.radome is not None:
+        with _Blob(folder, "wall.bin") as blob:
+            view["wall"] = _wall(blob, geometry.radome.stack, problem.frequencies_hz)
+        files.append(blob.path)
     # last, and in one step, so a reader never finds a description of files that are not there
     path = folder / _NAME
     draft = folder / f".{_NAME}.part"
@@ -191,14 +211,9 @@ def check_fields(work: Any) -> None:
     ``work`` is an :class:`edgecem.planner.Plan`.
     """
     p, geometry = work.problem, work.geometry
-    count = len(p.scan.theta_deg) * len(p.scan.phi_deg)
-    if count > MAX_BEAMS:
-        raise ValueError(
-            f"near fields are saved for at most {MAX_BEAMS} beams and the scan has {count}; "
-            "name fewer scan angles or leave the fields out"
-        )
     for phi in p.scan.phi_deg:
         default_extent(_framed(geometry), max(p.frequencies_hz), phi)
+        element_offsets(geometry.array.positions, phi)
     if geometry.platform is not None:
         check_solids(geometry.platform.closed_parts())
 
@@ -294,45 +309,73 @@ def _patterns(
     }
 
 
-def _slices(
-    blob: _Blob,
-    cases: dict[str, ArrayBehaviour],
-    geometry: Any,
-    theta_deg: Sequence[float],
-    phi_deg: float,
+def _planes(
+    blob: _Blob, cases: dict[str, ArrayBehaviour], geometry: Any, phi_deg: float
 ) -> list[dict[str, Any]]:
-    beams = [(t, phi_deg) for t in theta_deg]
     out = []
-    slices: dict[str, FieldSlice] = {}
     extent = default_extent(_framed(geometry), next(iter(cases.values())).frequency, phi_deg)
     for case, result in cases.items():
-        slices[case] = field_slice(
+        p = field_plane(
             result,
-            beams,
             phi_deg,
             radome=geometry.radome if case == "covered" else None,
             platform=geometry.platform,
             extent=extent,  # the same samples with and without a radome
         )
-    for case, s in slices.items():
-        grid = {"a": blob.add(s.a, "<f8"), "b": blob.add(s.b, "<f8")}
-        for i, (theta, phi) in enumerate(s.beams_deg):
-            pole = slices["bare"].polarization(
-                i
-            )  # one component for both, or they cannot be compared
-            out.append(
-                {
-                    "theta_deg": theta,
-                    "phi_deg": phi,
-                    "case": case,
-                    "origin": s.origin.tolist(),
-                    "u": s.u.tolist(),
-                    "v": s.v.tolist(),
-                    **grid,
-                    "margin_m": s.margin,
-                    "polarization": pole,
-                    "wave": blob.add(s.wave(i, pole), "<c8"),
-                    "magnitude": blob.add(s.magnitude(i), "<f4"),
-                }
-            )
+        axes = {"across": np.cross(p.v, p.u), "u": p.u, "v": p.v}
+        parts = {name: p.basis @ axis for name, axis in axes.items()}
+        peaks = {name: float(np.nanmax(np.abs(x) ** 2, initial=0.0)) for name, x in parts.items()}
+        kept = [name for name in axes if peaks[name] > _WEAK * max(peaks.values())]
+        out.append(
+            {
+                "phi_deg": phi_deg,
+                "case": case,
+                "u": p.u.tolist(),
+                "v": p.v.tolist(),
+                "a": blob.add(p.a, "<f8"),
+                "b": blob.add(p.b, "<f8"),
+                "offsets": blob.add(p.offsets, "<f8"),
+                "n_ports": p.n_ports,
+                "margin_m": p.margin,
+                "components": kept,
+                "basis": blob.add(np.stack([parts[name] for name in kept], axis=1), "<c8"),
+            }
+        )
     return out
+
+
+def plane_beam(plane: dict[str, Any], frequency: float, theta_deg: float) -> FieldSlice:
+    """The field of one beam, added up from a plane that :func:`load_view` returned."""
+    u, v = np.array(plane["u"]), np.array(plane["v"])
+    axes = {"across": np.cross(v, u), "u": u, "v": v}
+    basis = sum(
+        plane["basis"][:, i, ..., None] * axes[name] for i, name in enumerate(plane["components"])
+    )
+    return FieldPlane(
+        frequency,
+        plane["phi_deg"],
+        np.zeros(3),
+        u,
+        v,
+        plane["a"],
+        plane["b"],
+        plane["offsets"],
+        plane["n_ports"],
+        np.asarray(basis, dtype=complex),
+        np.isfinite(plane["basis"][0, 0]),
+        plane["margin_m"],
+    ).beam(theta_deg)
+
+
+def _wall(blob: _Blob, stack: LayerStack, frequencies: Sequence[float]) -> dict[str, Any]:
+    """Loss of the flat wall over angle and over a band wider than the one solved."""
+    angles = np.arange(0, 86, 1.0)
+    band = np.linspace(0.6 * min(frequencies), 1.4 * max(frequencies), 101)
+    cos = np.cos(np.radians(angles))
+    waves = [stack.response(float(f), cos) for f in band]
+    return {
+        "incidence_deg": blob.add(angles, "<f8"),
+        "frequency_hz": blob.add(band, "<f8"),
+        "loss_te_db": blob.add(np.stack([-db10(np.abs(w.t_te) ** 2) for w in waves]), "<f4"),
+        "loss_tm_db": blob.add(np.stack([-db10(np.abs(w.t_tm) ** 2) for w in waves]), "<f4"),
+    }

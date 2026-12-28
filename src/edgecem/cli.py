@@ -206,7 +206,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "--fields",
         action="store_true",
-        help="also save the near field of every scan beam; this can take longer than the solution",
+        help="also save near fields in every scan plane; this can take longer than the solution",
     )
     sub.add_argument("--stop-with-parent", action="store_true", help=argparse.SUPPRESS)
     sub = command("wall", _wall, "loss and phase of a flat layered wall")

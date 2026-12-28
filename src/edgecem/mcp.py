@@ -157,7 +157,7 @@ def register_tools(
         fields: Annotated[
             bool,
             Field(
-                description="Also save the near field of every scan beam, which the wave and "
+                description="Also save near fields in every scan plane, which the wave and "
                 "magnitude pictures need. It can take longer than the solution itself."
             ),
         ] = False,

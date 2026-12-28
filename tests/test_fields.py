@@ -5,7 +5,7 @@ import pytest
 
 from edgecem.array import FiniteArray
 from edgecem.constants import C0
-from edgecem.fields import FIELD_MARGIN, field_slice
+from edgecem.fields import FIELD_MARGIN, field_plane, field_slice
 from edgecem.installed import install, solve_installed
 from edgecem.layers import Layer, LayerStack
 from edgecem.mesh import merge, within
@@ -51,6 +51,26 @@ def test_slice_is_the_field_of_the_solved_currents(covered):
     e, h = covered.sources().combine(w).fields(K, at)
     np.testing.assert_allclose(s.e[1][i[:, 0], i[:, 1]], e[:, :, 0], rtol=1e-10)
     np.testing.assert_allclose(s.h[1][i[:, 0], i[:, 1]], h[:, :, 0], rtol=1e-10)
+
+
+@pytest.mark.parametrize("phi", [0, 90, 30])
+def test_a_plane_adds_up_to_any_beam_in_it(covered, phi):
+    """Viewers steer by adding up a few fields instead of asking the solver again."""
+    window = {"extent": (-3, 3, -1, 3), "spacing": 0.15}
+    plane = field_plane(covered, phi, **window)
+    assert len(plane.offsets) == (3 if phi in (0, 90) else 9)  # rows of a 3x3 array
+    for theta in (0, 17.5, -40):
+        want = field_slice(covered, [(theta, phi)], phi, **window)
+        got = plane.beam(theta)
+        np.testing.assert_array_equal(got.valid, want.valid)
+        np.testing.assert_allclose(got.e, want.e, rtol=1e-9, atol=1e-9)
+        assert got.beams_deg == want.beams_deg
+        assert got.polarization(0) == want.polarization(0)
+
+
+def test_a_plane_says_when_it_would_need_too_many_fields(covered):
+    with pytest.raises(ValueError, match="9 different offsets"):
+        field_plane(covered, 30, limit=8)
 
 
 def test_far_from_the_antenna_it_becomes_the_far_field(bare):
