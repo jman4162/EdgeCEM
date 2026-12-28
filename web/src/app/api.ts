@@ -1,7 +1,7 @@
 /** Calls to the server behind `edgecem ui`, which runs on this computer. */
 
 import { resolve, unpack } from '../data/decode';
-import type { MeshData, Payload, RadomeMesh, View } from '../data/types';
+import type { Payload, View } from '../data/types';
 import type { Problem } from './design';
 
 export interface PlanReply {
@@ -24,7 +24,8 @@ export interface Planned {
   plan: PlanReply;
   /** Why this run could not save near fields, if so. */
   fields_refused: string | null;
-  meshes: { array: MeshData; radome?: RadomeMesh | null; platform?: MeshData | null };
+  /** Null when the planner refused before it built any, as for a radome far too large to solve. */
+  meshes: View['meshes'] | null;
 }
 
 export interface RunRow {
@@ -110,10 +111,8 @@ export class Api {
 
   async plan(problem: Problem, signal: AbortSignal): Promise<Planned> {
     const reply = await this.json<Planned & { blob: string }>('plan', { problem }, signal);
-    return {
-      ...reply,
-      meshes: resolve(reply.meshes, await unpack(reply.blob)) as Planned['meshes'],
-    };
+    const meshes = resolve(reply.meshes, await unpack(reply.blob)) as Partial<View['meshes']>;
+    return { ...reply, meshes: meshes.array ? { ...meshes, array: meshes.array } : null };
   }
 
   async wall(

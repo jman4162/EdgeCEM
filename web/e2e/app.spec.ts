@@ -73,6 +73,15 @@ test('the plan follows what is typed, and wrong text stops a solve', async ({ pa
   await field(page, 'Thickness of layer 1').fill('0,9');
   await expect(page.getByText('Type a number')).toBeVisible();
   await expect(solve).toBeDisabled();
+  await field(page, 'Thickness of layer 1').fill('0.9');
+  await field(page, 'Radius').first().fill('3000');
+  await expect(verdict(page)).toContainText('above the 100,000-triangle meshing limit');
+  await expect(page.getByText('The last design that could be built.')).toBeVisible();
+  await expect(solve).toBeDisabled();
+  await field(page, 'Radius').first().fill('75');
+  await expect(verdict(page)).toContainText('Can be solved');
+  await expect(page.getByText('The last design that could be built.')).toHaveCount(0);
+  await field(page, 'Thickness of layer 1').fill('0,9');
   // the wrong text goes away together with the field that holds it
   await page.getByRole('group', { name: 'Shape' }).first().getByText('None').click();
   await expect(solve).toBeEnabled();

@@ -19,7 +19,7 @@ interface AppState {
   /** The verdict on `problem` as it is now; null while the planner works. */
   planned: Planned | null;
   /** The last geometry that could be built, to look at while a new one is made. */
-  shown: Planned['meshes'] | null;
+  shown: Planned['meshes'];
   planError: string | null;
   wall: View['wall'] | null;
   runs: RunRow[];
@@ -136,7 +136,10 @@ export function edit(problem: Problem): void {
     } else set({ wall: null });
     api()
       .plan(problem, control.signal)
-      .then((planned) => current() && set({ planned, shown: planned.meshes, trouble: null }))
+      .then((planned) => {
+        // a design that is too large to mesh leaves the last one in the picture
+        if (current()) set({ planned, shown: planned.meshes ?? get().shown, trouble: null });
+      })
       .catch((error: unknown) => {
         if (!current() || control.signal.aborted) return;
         if (error instanceof Refusal && error.code === 0) set({ trouble: words(error) });

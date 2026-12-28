@@ -56,7 +56,7 @@ function Preview({ problem }: { problem: Problem }) {
     <div className="stage preview">
       <canvas ref={canvas} role="img" aria-label="The design, as it would be meshed" />
       {error && <p className="note over">{error}</p>}
-      {!planned && shown && <p className="speed">The last design that could be built.</p>}
+      {!planned?.meshes && shown && <p className="speed">The last design that could be built.</p>}
     </div>
   );
 }
