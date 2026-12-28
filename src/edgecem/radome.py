@@ -11,7 +11,7 @@ fall below a tolerance.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -36,8 +36,15 @@ from edgecem.results import (
 from edgecem.sources import PointSources
 
 _MIN_COS = 0.02  # grazing incidence is evaluated no closer than 88.9 degrees
+WALL_APPROXIMATIONS = (
+    "radome wall locally flat, incident field locally a plane wave",
+    "no waves guided along the wall and no diffraction from its edges or tip",
+)
 THIN_LIMIT = 0.07  # largest transmission error at which the sheet model is used quietly
 _FACING = (0.1, 0.3)  # sines between which two wall points start to see each other
+
+
+_Currents = tuple[ComplexArray, ComplexArray]  # electric and magnetic
 
 
 @dataclass(frozen=True)
@@ -197,36 +204,22 @@ def cover(
     rays = pts[:, :, None] - feed.T[None]
     rays = rays / np.linalg.norm(rays, axis=1, keepdims=True)
     e, h = system.sources(currents).fields(k, pts)
-    (j, m), back = wall.respond(e, h, rays)
-    grazing = wall.grazing_fraction or 0.0
-    reference = _size(j, m)
-    step_j, step_m = j, m
-    history = [1.0]
-    for _ in range(max_iterations if coupled else 0):
-        change = antenna.induced(PointSources(pts, step_j, step_m))
+
+    def react(step: PointSources) -> tuple[ComplexArray, ComplexArray]:
+        nonlocal currents
+        change = antenna.induced(step)
         currents = currents + change
-        e, h = system.sources(change).fields(k, pts)
-        (j1, m1), back1 = wall.respond(e, h, rays)
-        e, h = kernels.facing_fields(k, ETA0, pts, nrm, *back, *_FACING)
-        (j2, m2), back2 = wall.respond(e, h, None)
-        step_j, step_m = j1 + j2, m1 + m2
-        back = (back1[0] + back2[0], back1[1] + back2[1])
-        j, m = j + step_j, m + step_m
-        history.append(_size(step_j, step_m) / reference if reference > 0 else 0.0)
-        if history[-1] < tolerance:
-            break
-    else:
-        if coupled:
-            notes.append(
-                f"coupling stopped after {max_iterations} passes with the last one still "
-                f"adding {history[-1]:.1e} of the first; results are not converged"
-            )
-            warnings.warn(notes[-1], AccuracyWarning, stacklevel=2)
-    if grazing > 0.1:
-        notes.append(
-            f"{100 * grazing:.0f}% of the power meets the wall beyond 70 degrees from its "
-            "normal, where the locally flat wall model is least reliable"
-        )
+        return system.sources(change).fields(k, pts)
+
+    first = wall.respond(e, h, rays, first=True)
+    grazing = wall.grazing_fraction
+    (j, m), history = _settle(
+        wall, pts, first, react, rays, tolerance, max_iterations if coupled else 0
+    )
+    if coupled and history[-1] >= tolerance:
+        notes.append(_unsettled(max_iterations, history[-1]))
+        warnings.warn(notes[-1], AccuracyWarning, stacklevel=2)
+    notes += _grazing_note(grazing)
     extra = currents - system.embedded_currents(z0)
     s = antenna.s - np.sqrt(z0) * (system.incidence.T @ extra)
     base = antenna.diagnostics
@@ -234,11 +227,7 @@ def cover(
         base,
         method=f"{base.method} + radome ({'two-way' if coupled else 'one-way'})",
         fidelity="hybrid",
-        approximations=(
-            *base.approximations,
-            "radome wall locally flat, incident field locally a plane wave",
-            "no waves guided along the wall and no diffraction from its edges or tip",
-        ),
+        approximations=(*base.approximations, *WALL_APPROXIMATIONS),
         warnings=(*base.warnings, *notes),
         details={
             **base.details,
@@ -250,8 +239,60 @@ def cover(
             "radome_s_asymmetry": float(np.abs((s - antenna.s) - (s - antenna.s).T).max()),
         },
     )
-    return RadomeResult(
-        antenna, radome, currents, PointSources(pts, j, m), s, report, tuple(history)
+    return RadomeResult(antenna, radome, currents, PointSources(pts, j, m), s, report, history)
+
+
+def _settle(
+    wall: _Wall,
+    pts: FloatArray,
+    first: tuple[_Currents, _Currents],
+    react: Callable[[PointSources], _Currents] | None,
+    rays: FloatArray | None,
+    tolerance: float,
+    most: int,
+) -> tuple[_Currents, tuple[float, ...]]:
+    """Add what the wall sends to itself, and what the antenna sends back, until little is left.
+
+    ``first`` is the wall's response to the antenna's own field. ``react`` takes the wall currents
+    of the latest pass and returns the field that the antenna answers with, or is ``None`` for an
+    antenna that lets waves from outside pass. Returns the wall currents and the size of each pass
+    relative to the first.
+    """
+    (j, m), back = first
+    reference = _size(j, m)
+    step_j, step_m = j, m
+    history = [1.0]
+    for _ in range(most):
+        answer = None
+        if react is not None:
+            answer = wall.respond(*react(PointSources(pts, step_j, step_m)), rays)
+        e, h = kernels.facing_fields(wall.k, ETA0, pts, wall.normals, *back, *_FACING)
+        (step_j, step_m), back = wall.respond(e, h, None)
+        if answer is not None:
+            (j1, m1), back1 = answer
+            step_j, step_m = j1 + step_j, m1 + step_m
+            back = (back1[0] + back[0], back1[1] + back[1])
+        j, m = j + step_j, m + step_m
+        history.append(_size(step_j, step_m) / reference if reference > 0 else 0.0)
+        if history[-1] < tolerance:
+            break
+    return (j, m), tuple(history)
+
+
+def _grazing_note(grazing: float) -> list[str]:
+    if grazing <= 0.1:
+        return []
+    note = (
+        f"{100 * grazing:.0f}% of the power meets the wall beyond 70 degrees from its "
+        "normal, where the locally flat wall model is least reliable"
+    )
+    return [note]
+
+
+def _unsettled(passes: int, last: float) -> str:
+    return (
+        f"coupling stopped after {passes} passes with the last one still adding {last:.1e} of the "
+        "first; results are not converged"
     )
 
 
@@ -259,7 +300,7 @@ def _size(j: ComplexArray, m: ComplexArray) -> float:
     return float(np.sqrt(np.sum(np.abs(j) ** 2) + np.sum(np.abs(m) ** 2) / ETA0**2))
 
 
-def _check_geometry(antenna: ArrayResult, radome: Radome, notes: list[str]) -> None:
+def _check_geometry(antenna: ArrayBehaviour, radome: Radome, notes: list[str]) -> None:
     lam = wavelength(antenna.frequency)
     if radome.mesh.max_edge > 0.3 * lam:
         notes.append(
@@ -302,7 +343,12 @@ class _Wall:
         self.stack, self.frequency = stack, frequency
         self.k = wavenumber(frequency)
         self.normals, self.area = normals, area
-        self.grazing_fraction: float | None = None
+        self._arriving = self._steep = 0.0
+
+    @property
+    def grazing_fraction(self) -> float:
+        """Share of the antenna's power that meets the wall beyond 70 degrees from its normal."""
+        return self._steep / self._arriving if self._arriving > 0 else 0.0
 
     def frame(self, e: ComplexArray, h: ComplexArray, rays: FloatArray | None) -> _Frame:
         """Direction in which power arrives at each point, and the polarization axes there."""
@@ -328,18 +374,20 @@ class _Wall:
         return _Frame(strength[:, 0], along, side, c, te, tm)
 
     def respond(
-        self, e: ComplexArray, h: ComplexArray, rays: FloatArray | None
-    ) -> tuple[tuple[ComplexArray, ComplexArray], tuple[ComplexArray, ComplexArray]]:
+        self, e: ComplexArray, h: ComplexArray, rays: FloatArray | None, first: bool = False
+    ) -> tuple[_Currents, _Currents]:
         """Currents ``(J, M)`` of the whole response, and of the reflected wave alone.
 
         Fields have shape (n_points, 3, n_ports). The direction of travel comes from each
         port's own power flow, so the response stays linear in the port excitations. Where
-        power barely flows, ``rays`` (same shape) supplies the direction instead.
+        power barely flows, ``rays`` (same shape) supplies the direction instead. ``first`` marks
+        fields that come from the antenna itself, which count toward :attr:`grazing_fraction`.
         """
         n = self.normals[:, :, None]
         frame = self.frame(e, h, rays)
         side, c, te, tm = frame.side, frame.cos, frame.te, frame.tm
-        self._record_grazing(frame.strength * np.abs(frame.along), c)
+        if first:
+            self._record_grazing(frame.strength * np.abs(frame.along), c)
 
         front = self.stack.response(self.frequency, c)
         behind = self.stack.reversed.response(self.frequency, c)
@@ -372,11 +420,9 @@ class _Wall:
         return currents(on_e + back_e, on_h + back_h), currents(back_e, back_h)
 
     def _record_grazing(self, flux: FloatArray, c: FloatArray) -> None:
-        if self.grazing_fraction is None:
-            power = self.area[:, None] * flux
-            total = float(power.sum())
-            steep = float(power[c < np.cos(np.radians(70))].sum())
-            self.grazing_fraction = steep / total if total > 0 else 0.0
+        power = self.area[:, None] * flux
+        self._arriving += float(power.sum())
+        self._steep += float(power[c < np.cos(np.radians(70))].sum())
 
 
 @dataclass(frozen=True)

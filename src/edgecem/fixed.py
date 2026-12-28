@@ -1,0 +1,359 @@
+"""Antennas known by the field they radiate, on a gimbal, with and without a radome.
+
+A :class:`FixedAntenna` holds radiating currents that nothing changes. Waves that a radome sends
+back pass through it, and only their effect on the antenna's ports is worked out, by reciprocity.
+Its beams point where its gimbal turns it. Each gimbal position is a separate set of excitations,
+so one result covers a whole scan like that of an array does.
+"""
+
+from __future__ import annotations
+
+import warnings
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+
+import numpy as np
+from numpy.typing import NDArray
+
+from edgecem.apertures import DIFFERENCE_X, DIFFERENCE_Y, SUM, Aperture, groups_of
+from edgecem.array import ArrayBehaviour, FiniteArray
+from edgecem.constants import wavelength, wavenumber
+from edgecem.mesh import Mesh, merge
+from edgecem.radome import (
+    WALL_APPROXIMATIONS,
+    Radome,
+    _check_geometry,
+    _grazing_note,
+    _settle,
+    _unsettled,
+    _Wall,
+)
+from edgecem.results import AccuracyWarning, ComplexArray, Diagnostics, FloatArray, directions
+from edgecem.sources import PointSources
+
+GROUP = 1.0  # wavelengths; sources closer than this share a direction of travel at the wall
+
+
+@dataclass(frozen=True)
+class Beam:
+    """One gimbal position: where it points and which excitations belong to it, in radians."""
+
+    theta: float
+    phi: float
+    ports: slice
+    turn: FloatArray  # rotation from the antenna's own axes, shape (3, 3)
+
+
+@dataclass(frozen=True)
+class FixedAntenna(ArrayBehaviour):
+    """Given radiating currents at one or more gimbal positions, perhaps behind a radome.
+
+    ``own`` are the antenna's currents and ``wall`` those of the radome, both with one excitation
+    per port and gimbal position. ``combine`` holds the port weights of each kind of beam:
+    ``"sum"``, and for a monopulse antenna ``"difference_x"`` and ``"difference_y"``, along the
+    axes of the antenna itself.
+    """
+
+    array: FiniteArray  # outline and phase centres, for pictures and distances
+    own: PointSources
+    at_frequency: float
+    beams: tuple[Beam, ...]
+    combine: dict[str, ComplexArray]
+    report: Diagnostics
+    size: float  # largest width of the antenna in metres
+    z0: float = 50.0
+    radome: Radome | None = None
+    wall: PointSources | None = None
+    scattering: ComplexArray | None = None
+    history: tuple[float, ...] = ()
+
+    @classmethod
+    def on_gimbal(
+        cls,
+        source: PointSources,
+        outline: Mesh,
+        frequency: float,
+        pointing: Sequence[tuple[float, float]],
+        combine: dict[str, ComplexArray],
+        report: Diagnostics,
+        arm: float = 0.0,
+    ) -> FixedAntenna:
+        """Turn an antenna that faces +z toward each ``(theta, phi)`` in radians.
+
+        The gimbal turns about the origin, around the axis that is square to the plane ``phi``,
+        so the polarization does not roll. ``arm`` moves the antenna forward from the origin.
+        """
+        beams: list[Beam] = []
+        own: PointSources | None = None
+        meshes = []
+        ports = source.n_cases
+        unique: list[tuple[float, float]] = []
+        for theta, phi in pointing:
+            if not any(_apart(theta, phi, *u) < 1e-9 for u in unique):
+                unique.append((theta, phi))
+        total = ports * len(unique)
+        for i, (theta, phi) in enumerate(unique):
+            turn = _turn(theta, phi)
+            place = np.array([0.0, 0.0, arm])
+            own_ports = slice(i * ports, (i + 1) * ports)
+
+            def placed(
+                v: ComplexArray, turn: FloatArray = turn, at: slice = own_ports
+            ) -> ComplexArray:
+                out = np.zeros((*v.shape[:2], total), dtype=complex)
+                out[:, :, at] = np.einsum("ab,ibc->iac", turn, v)
+                return out
+
+            here = PointSources(
+                np.ascontiguousarray((source.points + place) @ turn.T),
+                placed(source.jdl),
+                placed(source.mdl)
+                if source.has_magnetic
+                else source.mdl[:, :, :1].repeat(total, 2),
+            )
+            own = here if own is None else own + here
+            moved = replace(
+                outline, vertices=(outline.vertices + place) @ turn.T, regions=(f"beam {i}",)
+            )
+            meshes.append(replace(moved, tags=np.zeros_like(outline.tags)))
+            beams.append(Beam(theta, phi, own_ports, turn))
+        assert own is not None
+        centres = np.repeat([[*(b.turn @ [0.0, 0.0, arm])] for b in beams], ports, axis=0)
+        size = float(np.ptp(outline.vertices, axis=0).max())
+        return cls(
+            FiniteArray(merge(*meshes), centres),
+            own,
+            frequency,
+            tuple(beams),
+            combine,
+            report,
+            size,
+        )
+
+    @property
+    def frequency(self) -> float:
+        """Frequency in hertz."""
+        return self.at_frequency
+
+    @property
+    def s(self) -> ComplexArray:
+        """What the radome sends back into the ports; the antenna itself counts as matched."""
+        n = self.own.n_cases
+        return np.zeros((n, n), dtype=complex) if self.scattering is None else self.scattering
+
+    @property
+    def diagnostics(self) -> Diagnostics:
+        """What was solved, how, and what to be careful about."""
+        return self.report
+
+    def sources(self) -> PointSources:
+        """Antenna and wall currents together."""
+        return self.own if self.wall is None else self.own + self.wall
+
+    def beam(self, theta: float, phi: float) -> Beam:
+        """The gimbal position that points at ``(theta, phi)``."""
+        for b in self.beams:
+            if _apart(theta, phi, b.theta, b.phi) < 1e-6:
+                return b
+        known = ", ".join(f"({np.degrees(b.theta):g}, {np.degrees(b.phi):g})" for b in self.beams)
+        raise ValueError(
+            f"this antenna turns to theta and phi of {known} degrees, not to "
+            f"({np.degrees(theta):g}, {np.degrees(phi):g})"
+        )
+
+    def steering_weights(self, theta: float, phi: float, kind: str = "sum") -> ComplexArray:
+        """Port weights of the beam at one of the gimbal positions."""
+        out: ComplexArray = np.zeros(self.own.n_cases, dtype=complex)
+        out[self.beam(theta, phi).ports] = self.combine[kind]
+        return out
+
+    def power_balance(self) -> FloatArray:
+        """Radiated over accepted power for each sum beam; 1 if nothing is lost."""
+        w = np.column_stack([self.steering_weights(b.theta, b.phi) for b in self.beams])
+        accepted = 0.5 * (1 - np.sum(np.abs(self.s @ w) ** 2, axis=0))
+        return self.sources().combine(w).radiated_power(wavenumber(self.frequency)) / accepted
+
+    def reaction(self, source: PointSources) -> ComplexArray:
+        """Waves that outside sources send into the ports, by reciprocity.
+
+        This takes the antenna as matched, and as receiving with the same field that it transmits.
+        """
+        e, h = self.own.fields(wavenumber(self.frequency), source.points)
+        return self._received(e, h, source)
+
+    def _received(self, e: ComplexArray, h: ComplexArray, source: PointSources) -> ComplexArray:
+        """``e`` and ``h`` are the antenna's own field where ``source`` is."""
+        out = np.einsum("iam,ian->mn", e, source.jdl)
+        if source.has_magnetic:
+            out -= np.einsum("iam,ian->mn", h, source.mdl)
+        same = np.zeros(out.shape, dtype=bool)
+        for b in self.beams:
+            same[b.ports, b.ports] = True
+        result: ComplexArray = np.where(same, -0.5 * out, 0.0)
+        return result
+
+
+def aperture_antenna(
+    aperture: Aperture,
+    frequency: float,
+    pointing: Sequence[tuple[float, float]] = ((0.0, 0.0),),
+    arm: float = 0.0,
+) -> FixedAntenna:
+    """An aperture on a gimbal, with a sum beam and two difference beams at each position."""
+    return FixedAntenna.on_gimbal(
+        aperture.sources(frequency),
+        aperture.outline(0.5 * wavelength(frequency)),
+        frequency,
+        pointing,
+        {"sum": SUM, "difference_x": DIFFERENCE_X, "difference_y": DIFFERENCE_Y},
+        Diagnostics(
+            "aperture with a given field",
+            "given",
+            approximations=(
+                "the field across the aperture is given, with constant phase",
+                "waves that come back pass through the antenna",
+            ),
+        ),
+        arm,
+    )
+
+
+def cover_fixed(
+    antenna: FixedAntenna,
+    radome: Radome,
+    *,
+    tolerance: float = 1e-3,
+    max_iterations: int = 20,
+) -> FixedAntenna:
+    """Put a radome around an antenna whose radiating currents are given.
+
+    The wall is treated as in :func:`edgecem.radome.cover`. The antenna is divided into groups one
+    wavelength across, and the wall answers each group with its own direction of travel. That is
+    closer to the exact answer than one direction for the whole antenna, whose field near the wall
+    is a mixture of directions.
+    """
+    k, lam = wavenumber(antenna.frequency), wavelength(antenna.frequency)
+    pts = np.ascontiguousarray(radome.mesh.centroids)
+    nrm = np.ascontiguousarray(radome.mesh.normals)
+    notes: list[str] = []
+    _check_geometry(antenna, radome, notes)
+    wall = _Wall(radome.stack, antenna.frequency, nrm, radome.mesh.areas)
+    shape = (len(pts), 3, antenna.own.n_cases)
+    e_own, h_own, j, m, back_e, back_h = (np.zeros(shape, dtype=complex) for _ in range(6))
+    for part, cases in _parts(antenna, GROUP * lam):
+        e, h = part.fields(k, pts)
+        rays = pts - part.points.mean(axis=0)
+        rays = np.repeat(
+            (rays / np.linalg.norm(rays, axis=1, keepdims=True))[:, :, None], e.shape[2], 2
+        )
+        (j1, m1), back = wall.respond(e, h, rays, first=True)
+        for total, more in (
+            (e_own, e),
+            (h_own, h),
+            (j, j1),
+            (m, m1),
+            (back_e, back[0]),
+            (back_h, back[1]),
+        ):
+            total[:, :, cases] += more
+    first = ((j, m), (back_e, back_h))
+    (j, m), history = _settle(wall, pts, first, None, None, tolerance, max_iterations)
+    if history[-1] >= tolerance:
+        notes.append(_unsettled(max_iterations, history[-1]))
+        warnings.warn(notes[-1], AccuracyWarning, stacklevel=2)
+    notes += _grazing_note(wall.grazing_fraction)
+    on_wall = PointSources(pts, j, m)
+    s = antenna._received(e_own, h_own, on_wall)
+    base = antenna.report
+    report = replace(
+        base,
+        method=f"{base.method} + radome (wall to wall)",
+        fidelity="asymptotic",
+        approximations=(*base.approximations, *WALL_APPROXIMATIONS),
+        warnings=(*base.warnings, *notes),
+        details={
+            **base.details,
+            "radome_points": len(pts),
+            "radome_passes": len(history),
+            "radome_last_change": history[-1],
+            "radome_grazing_fraction": wall.grazing_fraction,
+            "radome_s_change": float(np.abs(s).max()),
+            "radome_s_asymmetry": float(np.abs(s - s.T).max()),
+        },
+    )
+    return replace(
+        antenna, radome=radome, wall=on_wall, scattering=s, report=report, history=history
+    )
+
+
+def _parts(antenna: FixedAntenna, size: float) -> list[tuple[PointSources, NDArray[np.int64]]]:
+    """Groups of neighbouring sources, each with the excitations that drive it."""
+    own, out = antenna.own, []
+    label = groups_of(own.points, size)
+    for g in range(int(label.max()) + 1):
+        at = label == g
+        j = own.jdl[at]
+        m = own.mdl[at] if own.has_magnetic else own.mdl
+        cases = np.flatnonzero(np.any(j != 0, axis=(0, 1)) | np.any(m != 0, axis=(0, 1)))
+        if len(cases):
+            pick = [np.ascontiguousarray(v[:, :, cases]) for v in (j, m)]
+            out.append((PointSources(np.ascontiguousarray(own.points[at]), *pick), cases))
+    return out
+
+
+def boresight_error(
+    bare: FixedAntenna, covered: FixedAntenna, theta: float, phi: float
+) -> tuple[float, float]:
+    """How far a radome moves the null of the difference beams, in radians.
+
+    The first number is the shift within the plane ``phi``, positive toward larger theta, and the
+    second is the shift across it, positive toward larger phi. A monopulse radar that tracks its
+    null reads a target off by this angle.
+    """
+    shift = _null(covered, bare, theta, phi) - _null(bare, bare, theta, phi)
+    return float(shift[0]), float(shift[1])
+
+
+def _null(antenna: FixedAntenna, bare: FixedAntenna, theta: float, phi: float) -> FloatArray:
+    """Offsets from the pointing direction where both difference beams vanish."""
+    if "difference_x" not in antenna.combine:
+        raise ValueError("this antenna has no difference beams")
+    kinds = ("sum", "difference_x", "difference_y")
+    w = np.column_stack([antenna.steering_weights(theta, phi, x) for x in kinds])
+    centre = directions(theta, phi)
+    along = directions(theta + np.pi / 2, phi)
+    across = np.cross(centre, along)
+    reach = 0.1 * wavelength(antenna.frequency) / antenna.size  # a tenth of a beamwidth or so
+    a, b = (x.ravel() for x in np.meshgrid([-1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]))
+    at = np.zeros(2)
+    for _ in range(4):
+        off = at + reach * np.column_stack([a, b])
+        d = centre + np.tan(off[:, :1]) * along + np.tan(off[:, 1:]) * across
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+        th, ph = np.arccos(np.clip(d[:, 2], -1, 1)), np.arctan2(d[:, 1], d[:, 0])
+        wanted = bare.embedded_field(th, ph) @ w[:, 0]
+        got = np.einsum("dp,dpk->dk", wanted.conj(), antenna.embedded_field(th, ph) @ w)
+        ratio = np.imag(got[:, 1:] / got[:, :1])
+        slope, *_ = np.linalg.lstsq(np.column_stack([off, np.ones(len(off))]), ratio, rcond=None)
+        step = -np.linalg.solve(slope[:2].T, slope[2]) - at
+        at = at + step
+        if np.abs(step).max() < 1e-3 * reach:
+            break
+    return at
+
+
+def _turn(theta: float, phi: float) -> FloatArray:
+    """Rotation by ``theta`` in the plane ``phi``."""
+    c, s, x, y = np.cos(theta), np.sin(theta), np.cos(phi), np.sin(phi)
+    return np.array(
+        [
+            [c * x * x + y * y, (c - 1) * x * y, s * x],
+            [(c - 1) * x * y, c * y * y + x * x, s * y],
+            [-s * x, -s * y, c],
+        ]
+    )
+
+
+def _apart(theta1: float, phi1: float, theta2: float, phi2: float) -> float:
+    """Distance between the ends of two unit vectors."""
+    return float(np.linalg.norm(directions(theta1, phi1) - directions(theta2, phi2)))

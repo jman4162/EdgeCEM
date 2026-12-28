@@ -210,9 +210,11 @@ class ArrayBehaviour(ABC):
         return steering_weights(self.array.positions, self.frequency, theta, phi)
 
     def active_reflection(self, weights: ArrayLike) -> ComplexArray:
-        """Reflection coefficient at each port while all ports are driven."""
+        """Reflection coefficient at each driven port, and zero at a port that is not driven."""
         a = np.asarray(weights, dtype=complex)
-        out: ComplexArray = (self.s @ a) / a
+        out: ComplexArray = np.zeros(a.shape, dtype=complex)
+        driven = a != 0
+        out[driven] = (self.s @ a)[driven] / a[driven]
         return out
 
     def embedded_field(self, theta: ArrayLike, phi: ArrayLike) -> ComplexArray:
@@ -232,7 +234,7 @@ class ArrayBehaviour(ABC):
             p,
             f[:, 0].T.reshape(shape),
             f[:, 1].T.reshape(shape),
-            self.array.mesh.port_positions,
+            self.array.mesh.port_positions if self.array.mesh.ports else self.array.positions,
             self.s,
             self.z0,
             self.diagnostics,
@@ -253,7 +255,13 @@ class ArrayBehaviour(ABC):
     def scan(self, theta_deg: ArrayLike, phi_deg: float = 0.0) -> ScanReport:
         """Steer through ``theta_deg`` in the plane ``phi_deg`` and report what happens."""
         return scan_report(
-            self.array, self.frequency, self.s, self.embedded_field, theta_deg, phi_deg
+            self.array,
+            self.frequency,
+            self.s,
+            self.embedded_field,
+            theta_deg,
+            phi_deg,
+            weights=self.steering_weights,
         )
 
 
@@ -318,11 +326,13 @@ def scan_report(
     theta_deg: ArrayLike,
     phi_deg: float = 0.0,
     blind_threshold: float = 0.5,
+    weights: Callable[[float, float], ComplexArray] | None = None,
 ) -> ScanReport:
     """Build a :class:`ScanReport` from a scattering matrix and embedded fields.
 
     ``field(theta, phi)`` returns embedded far fields (n_directions, 2, n_ports) in volts.
     An angle is called blind when less than ``blind_threshold`` of the power is accepted.
+    ``weights(theta, phi)`` replaces uniform steering.
     """
     angles = np.atleast_1d(np.asarray(theta_deg, dtype=float))
     phi = np.radians(phi_deg)
@@ -331,9 +341,12 @@ def scan_report(
     f_cmd = field(np.abs(np.radians(angles)), np.where(angles >= 0, phi, phi + np.pi))
     reflection, accepted, gain, peak, beam = [], [], [], [], []
     for i, th in enumerate(np.radians(angles)):
-        a = steering_weights(array.positions, frequency, float(th), phi)
+        if weights is None:
+            a = steering_weights(array.positions, frequency, float(th), phi)
+        else:
+            a = weights(float(th), phi)
         b = s @ a
-        reflection.append(b / a)
+        reflection.append(b[a != 0] / a[a != 0])
         accepted.append(1 - float(np.sum(np.abs(b) ** 2)))
         g_cut = 4 * np.pi * np.sum(np.abs(f_cut @ a) ** 2, axis=1) / ETA0
         gain.append(4 * np.pi * float(np.sum(np.abs(f_cmd[i] @ a) ** 2)) / ETA0)
