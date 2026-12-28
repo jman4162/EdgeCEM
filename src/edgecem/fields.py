@@ -50,6 +50,16 @@ class FieldSlice:
     valid: NDArray[np.bool_]
     margin: float
 
+    @property
+    def spacing(self) -> float:
+        """Distance between samples along both axes, in metres."""
+        return float((self.a[-1] - self.a[0]) / (len(self.a) - 1))
+
+    @property
+    def extent(self) -> tuple[float, float, float, float]:
+        """``(a_min, a_max, b_min, b_max)`` in metres."""
+        return float(self.a[0]), float(self.a[-1]), float(self.b[0]), float(self.b[-1])
+
     def _parts(self, beam: int) -> tuple[ComplexArray, ComplexArray]:
         """E across the plane, and E in the plane at right angles to the radius."""
         across = np.cross(self.v, self.u)
@@ -110,7 +120,8 @@ def field_slice(
         Needed only when they were solved inside the array's matrix, where the result no longer
         knows which triangles they are.
     extent : (a_min, a_max, b_min, b_max), optional
-        Region in metres. Default: the antenna and its radome with 2.5 wavelengths around them.
+        Region in metres, widened at both ends to a whole number of samples. Default: the
+        antenna and its radome with 2.5 wavelengths around them.
     spacing : float, optional
         Distance between samples. Default: a sixteenth of a wavelength, or wider in a big region.
     """
@@ -242,4 +253,10 @@ def _samples(
         raise ValueError(
             f"the extent and spacing ask for {n[0]} by {n[1]} points; the limit is 2e6"
         )
-    return np.linspace(a0, a1, n[0]), np.linspace(b0, b1, n[1])
+
+    def centred(low: float, high: float, count: int) -> FloatArray:
+        steps = np.arange(count, dtype=np.float64) - (count - 1) / 2
+        out: FloatArray = (low + high) / 2 + spacing * steps
+        return out
+
+    return centred(a0, a1, n[0]), centred(b0, b1, n[1])

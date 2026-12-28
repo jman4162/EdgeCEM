@@ -63,7 +63,7 @@ class EdgeCEMAdapter:
         if run_handle not in self._runs:
             raise KeyError(f"no run {run_handle!r} in this session")
         outcome = self._runs[run_handle]
-        files = planner.write_results(Path(out_dir), outcome)
+        files = planner.write_run(Path(out_dir), outcome)
         return {
             "files": files,
             "format": "touchstone, farfield_csv and json",

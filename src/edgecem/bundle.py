@@ -1,0 +1,320 @@
+"""What a run saves for viewers: meshes, embedded patterns, wall maps and near fields.
+
+``view.json`` describes raw little-endian arrays under ``view/``. It repeats the status, the
+expected error and whether the method is approximate, because a picture travels further than the
+summary it came from. :func:`load_view` refuses a view without those labels, one that belongs to
+another run, and one that names files outside its own folder.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections.abc import Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, BinaryIO, Self
+
+import numpy as np
+from numpy.typing import NDArray
+
+from edgecem.array import ArrayBehaviour
+from edgecem.fields import FieldSlice, field_slice
+from edgecem.mesh import Mesh
+from edgecem.radome import wall_map
+
+if TYPE_CHECKING:
+    from edgecem.planner import Outcome
+
+VERSION = 1
+MAX_BEAMS = 64  # beams with their own wall map and near field; each can take megabytes
+_NAME = "view.json"
+_FOLDER = "view"
+_OWN_FILES = re.compile(r"meshes\.bin|(patterns|walls|slices)_\d+\.bin")
+_DTYPES = ("<f4", "<f8", "<u4", "<c8")
+_LABELS: dict[str, type | tuple[type, ...]] = {
+    "status": str,
+    "label": str,
+    "expected_error_db": (int, float),
+    "approximate": bool,
+    "failed_checks": list,
+}
+CONVENTION = {
+    "time": "exp(+j omega t)",
+    "phasors": "peak; the field at an instant is Re(phasor exp(+j omega t))",
+    "units": "SI; angles in radians except in names ending _deg",
+    "far_field": "E(r) = F exp(-j k r) / r, F in volts, phase at the global origin",
+    "port_wave": "an incident wave a carries |a|^2 / 2 watts",
+    "steering": "a_n = exp(-j k position_n . direction) / sqrt(number of ports)",
+    "complex": "pairs of real and imaginary parts",
+    "cuts": "signed theta; negative values lie on the far side, and unit vectors turn with it",
+    "missing": "NaN marks places where the solver has no trustworthy field",
+}
+_NOTE = (
+    "The expected error is for the main-beam gain. Near fields and wall maps have no stated error."
+)
+
+
+class _Blob:
+    """Appends arrays to one binary file and returns how to find each of them."""
+
+    def __init__(self, folder: Path, name: str) -> None:
+        self.name = f"{_FOLDER}/{name}"
+        self.path = folder / _FOLDER / name
+        self._file: BinaryIO | None = None
+        self._offset = 0
+
+    def __enter__(self) -> Self:
+        self._file = self.path.open("wb")
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        assert self._file is not None
+        self._file.close()
+
+    def add(self, values: NDArray[Any], dtype: str) -> dict[str, Any]:
+        assert self._file is not None
+        data = np.ascontiguousarray(values, dtype=np.dtype(dtype)).tobytes()
+        entry = {
+            "file": self.name,
+            "offset": self._offset,
+            "dtype": dtype,
+            "shape": list(values.shape),
+        }
+        padding = -len(data) % 8  # keeps every array aligned for typed arrays in a browser
+        self._file.write(data + b"\0" * padding)
+        self._offset += len(data) + padding
+        return entry
+
+
+def clear_view(folder: Path) -> None:
+    """Remove the view of an earlier run, and nothing that this package did not write."""
+    (folder / _NAME).unlink(missing_ok=True)
+    inner = folder / _FOLDER
+    if inner.is_symlink():
+        raise ValueError(f"{inner} is a link; the view must be stored in the run folder itself")
+    if inner.is_dir():
+        for path in inner.iterdir():
+            if _OWN_FILES.fullmatch(path.name):
+                path.unlink()
+
+
+def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> list[str]:
+    """Write ``view.json`` and its arrays, and return their paths.
+
+    Meshes, embedded patterns and wall maps are always written. ``fields`` adds the near field of
+    every scan beam in its own plane, with and without the radome, which can take longer than the
+    solution itself.
+    """
+    folder = Path(folder)
+    problem, geometry = outcome.plan.problem, outcome.plan.geometry
+    choice = outcome.plan.choice
+    assert choice is not None
+    assert geometry.array is not None
+    beams = [(t, p) for p in problem.scan.phi_deg for t in problem.scan.theta_deg]
+    if fields:
+        check_beams(len(beams))
+    folder.mkdir(parents=True, exist_ok=True)
+    clear_view(folder)
+    (folder / _FOLDER).mkdir(exist_ok=True)
+
+    notes, files = [_NOTE], []
+    meshes: dict[str, Any] = {}
+    parts = {
+        "array": geometry.array.mesh,
+        "radome": geometry.radome.mesh if geometry.radome else None,
+        "platform": geometry.platform,
+    }
+    with _Blob(folder, "meshes.bin") as blob:
+        meshes = {k: _mesh(blob, m) for k, m in parts.items() if m is not None}
+    files.append(blob.path)
+    if geometry.radome is not None:
+        meshes["radome"]["thickness_m"] = geometry.radome.stack.thickness
+        if len(beams) > MAX_BEAMS:
+            notes.append(
+                f"No wall maps: {len(beams)} beams were scanned, the limit is {MAX_BEAMS}."
+            )
+
+    rows = []
+    for i, full in enumerate(outcome.results):
+        cases: dict[str, ArrayBehaviour] = {"bare": full}
+        if geometry.radome is not None:
+            cases = {"covered": full, "bare": outcome.without_radome[i]}
+        row: dict[str, Any] = {"frequency_hz": full.frequency, "wall_maps": [], "slices": []}
+        with _Blob(folder, f"patterns_{i}.bin") as blob:
+            row["patterns"] = {k: _patterns(blob, r, beams) for k, r in cases.items()}
+        files.append(blob.path)
+        if geometry.radome is not None and len(beams) <= MAX_BEAMS:
+            with _Blob(folder, f"walls_{i}.bin") as blob:
+                for theta, phi in beams:
+                    w = full.steering_weights(math.radians(theta), math.radians(phi))
+                    m = wall_map(full, w, geometry.radome)
+                    entry: dict[str, Any] = {"theta_deg": theta, "phi_deg": phi}
+                    for name in ("incidence_deg", "power_density", "loss_db", "phase_deg"):
+                        entry[name] = blob.add(getattr(m, name), "<f4")
+                    row["wall_maps"].append(entry)
+            files.append(blob.path)
+        if fields:
+            with _Blob(folder, f"slices_{i}.bin") as blob:
+                for phi in dict.fromkeys(problem.scan.phi_deg):
+                    row["slices"] += _slices(blob, cases, geometry, problem.scan.theta_deg, phi)
+            files.append(blob.path)
+        rows.append(row)
+
+    view = {
+        "kind": "edgecem-view",
+        "version": VERSION,
+        "status": outcome.status,
+        "label": outcome.label,
+        "expected_error_db": choice.error_db,
+        "approximate": outcome.approximate,
+        "failed_checks": outcome.summary["failed_checks"],
+        "notes": notes,
+        "problem_sha256": outcome.summary["problem_sha256"],
+        "software": outcome.summary["software"],
+        "convention": CONVENTION,
+        "meshes": meshes,
+        "frequencies": rows,
+    }
+    # last, and in one step, so a reader never finds a description of files that are not there
+    path = folder / _NAME
+    draft = folder / f".{_NAME}.part"
+    draft.write_text(json.dumps(view, indent=1, allow_nan=False) + "\n")
+    draft.replace(path)
+    return [str(path), *(str(f) for f in files)]
+
+
+def check_beams(count: int) -> None:
+    """Refuse near fields for more beams than one run may save."""
+    if count > MAX_BEAMS:
+        raise ValueError(
+            f"near fields are saved for at most {MAX_BEAMS} beams and the scan has {count}; "
+            "name fewer scan angles or leave the fields out"
+        )
+
+
+def load_view(folder: str | Path) -> dict[str, Any]:
+    """Read ``view.json`` with every array loaded in place of its description."""
+    folder = Path(folder)
+    view = json.loads((folder / _NAME).read_text())
+    if not isinstance(view, dict) or view.get("kind") != "edgecem-view":
+        raise ValueError(f"{folder / _NAME} is not an EdgeCEM view")
+    if view.get("version") != VERSION:
+        raise ValueError(
+            f"view version {view.get('version')!r} is not the version {VERSION} this release reads"
+        )
+    for name, kind in _LABELS.items():
+        value = view.get(name)
+        if not isinstance(value, kind) or (name == "label" and not str(value).strip()):
+            raise ValueError(f"the view does not state {name}, so it must not be shown")
+    summary = folder / "summary.json"
+    if summary.is_file():
+        ran = json.loads(summary.read_text())
+        same = ("problem_sha256", "status")
+        if any(ran.get(k) != view.get(k) for k in same):
+            raise ValueError("view.json belongs to a different run than summary.json")
+    loaded: dict[str, Any] = _load(view, folder)
+    return loaded
+
+
+def _load(node: Any, folder: Path) -> Any:
+    if isinstance(node, dict):
+        if {"file", "dtype", "shape", "offset"} <= node.keys():
+            return _array(node, folder)
+        return {k: _load(v, folder) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_load(v, folder) for v in node]
+    return node
+
+
+def _array(entry: dict[str, Any], folder: Path) -> NDArray[Any]:
+    root = (folder / _FOLDER).resolve()
+    path = (folder / str(entry["file"])).resolve()
+    if not path.is_relative_to(root) or not root.is_relative_to(folder.resolve()):
+        raise ValueError(f"the view names {entry['file']!r}, which is outside its folder")
+    dtype, shape, offset = entry["dtype"], entry["shape"], entry["offset"]
+    whole = [offset, *shape] if isinstance(shape, list) else [None]
+    if dtype not in _DTYPES or not all(type(n) is int and n >= 0 for n in whole):
+        raise ValueError(f"the view describes an array in {entry['file']!r} that cannot be read")
+    count = math.prod(shape)
+    if offset + count * np.dtype(dtype).itemsize > path.stat().st_size:
+        raise ValueError(f"{entry['file']!r} is shorter than the size the view states")
+    out: NDArray[Any] = np.fromfile(path, dtype=dtype, count=count, offset=offset).reshape(shape)
+    return out
+
+
+def _mesh(blob: _Blob, mesh: Mesh) -> dict[str, Any]:
+    return {
+        "vertices": blob.add(mesh.vertices, "<f4"),
+        "triangles": blob.add(mesh.triangles, "<u4"),
+        "tags": blob.add(mesh.tags, "<u4"),
+        "regions": list(mesh.regions),
+    }
+
+
+def _patterns(
+    blob: _Blob, result: ArrayBehaviour, beams: list[tuple[float, float]]
+) -> dict[str, Any]:
+    p = result.patterns(np.radians(np.arange(0, 181, 2.0)), np.radians(np.arange(0, 360, 5.0)))
+    along = np.arange(-180, 181, 1.0)
+    cuts = []
+    for phi in dict.fromkeys(p for _, p in beams):  # every scan plane, in finer steps
+        f = result.embedded_field(np.radians(along), np.full(len(along), np.radians(phi)))
+        cuts.append(
+            {
+                "phi_deg": phi,
+                "theta_deg": blob.add(along, "<f8"),
+                "f_theta": blob.add(f[:, 0].T, "<c8"),
+                "f_phi": blob.add(f[:, 1].T, "<c8"),
+            }
+        )
+    return {
+        "theta": blob.add(p.theta, "<f8"),
+        "phi": blob.add(p.phi, "<f8"),
+        "positions": blob.add(result.array.positions, "<f8"),
+        "s": blob.add(p.s, "<c8"),
+        "f_theta": blob.add(p.f_theta, "<c8"),
+        "f_phi": blob.add(p.f_phi, "<c8"),
+        "cuts": cuts,
+    }
+
+
+def _slices(
+    blob: _Blob,
+    cases: dict[str, ArrayBehaviour],
+    geometry: Any,
+    theta_deg: Sequence[float],
+    phi_deg: float,
+) -> list[dict[str, Any]]:
+    beams = [(t, phi_deg) for t in theta_deg]
+    out = []
+    frame: FieldSlice | None = None
+    for case, result in cases.items():
+        s = field_slice(
+            result,
+            beams,
+            phi_deg,
+            radome=geometry.radome if case == "covered" else None,
+            platform=geometry.platform,
+            extent=frame.extent if frame else None,  # the same samples with and without a radome
+            spacing=frame.spacing if frame else None,
+        )
+        frame = frame or s
+        grid = {"a": blob.add(s.a, "<f8"), "b": blob.add(s.b, "<f8")}
+        for i, (theta, phi) in enumerate(s.beams_deg):
+            out.append(
+                {
+                    "theta_deg": theta,
+                    "phi_deg": phi,
+                    "case": case,
+                    "origin": s.origin.tolist(),
+                    "u": s.u.tolist(),
+                    "v": s.v.tolist(),
+                    **grid,
+                    "margin_m": s.margin,
+                    "polarization": s.polarization(i),
+                    "wave": blob.add(s.wave(i), "<c8"),
+                    "magnitude": blob.add(s.magnitude(i), "<f4"),
+                }
+            )
+    return out

@@ -245,7 +245,14 @@ def test_full_chain_runs_checks_itself_and_writes_files(tmp_path):
     assert len(row["scans"]) == 2
     assert len(row["radome_effect"]) == 2
     names = {p.name for p in (tmp_path / "run").iterdir()}
-    assert names == {"array.s9p", "farfield_10GHz.csv", "problem.json", "summary.json"}
+    assert names == {
+        "array.s9p",
+        "farfield_10GHz.csv",
+        "problem.json",
+        "summary.json",
+        "view",
+        "view.json",
+    }
     saved = json.loads((tmp_path / "run" / "summary.json").read_text())
     assert saved["status"] == "ok"
     again = Problem.from_dict(json.loads((tmp_path / "run" / "problem.json").read_text()))
