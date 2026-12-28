@@ -3,16 +3,19 @@
 import copy
 import json
 import re
+import tracemalloc
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from edgecem import planner
-from edgecem.apertures import Aperture
+from edgecem.apertures import SUM, Aperture
 from edgecem.bundle import load_view, plane_beam
 from edgecem.constants import C0, wavenumber
 from edgecem.interop.nearfield import NearField, write_csv
 from edgecem.planner_fixed import METHODS, NULL_ERROR, share_on_wall
+from edgecem.primitives import box
 from edgecem.problem import Problem
 from edgecem.render import render
 from edgecem.report import payload
@@ -95,7 +98,7 @@ def test_null_shifts_come_with_their_error(ran):
     outcome, _ = ran
     effect = outcome.summary["results"][0]["radome_effect"]
     straight, turned = effect[0]["scan"]
-    beamwidth = 70 / 2
+    beamwidth = 32.1  # of a dish 2 wavelengths across with a 10 dB taper
     assert straight["null_shift_error_deg"] == pytest.approx(
         NULL_ERROR["ogive"] * beamwidth, rel=0.02
     )
@@ -211,6 +214,8 @@ OUTSIDE = [
     (dish(NOSE | {"length_m": 5.4 * L}), "2.57 times as long"),
     (dish(DOME, aperture={"arm_m": 1.7 * L}), "wavelengths of the antenna at some"),
     (dish(NOSE, aperture={"size_x_m": 1.9 * L}), "1.9 wavelengths across"),
+    (dish(None, aperture={"size_x_m": 0.3 * L}), "0.3 wavelengths across"),
+    (dish(NOSE, aperture={"edge_taper_db": 40}), "degrees wide at half power"),
     (dish(DOME | {"layers": [{"thickness_m": 0.33 * L, "eps_r": 2.25}]}), "0.33 wavelengths thick"),
     (dish(DOME | {"half_angle_deg": 130}, theta=(0, -61)), "turns to 61 degrees"),
     (dish(PANEL, theta=(0, 46)), "turns to 46 degrees"),
@@ -300,9 +305,14 @@ def test_rays_past_the_rim_are_counted():
     antenna = aperture_antenna(Aperture.circular(2.0), C0, [(0.0, 0.0)])
     stack = LayerStack([Layer(0.02, 3.0)])
     wide, half = (Radome.flat(stack, x, 6.0, 1.5, 0.3) for x in (6.0, 6.0))
-    assert share_on_wall(antenna, wide) == 1.0
-    assert share_on_wall(antenna, half.translate((3.0, 0.0, 0.0))) == pytest.approx(0.5, abs=0.12)
-    assert share_on_wall(antenna, wide.translate((0.0, 0.0, -3.0))) == 0.0  # behind the antenna
+    up = np.array([0.0, 0.0, 1.0])
+
+    def share(wall):
+        return share_on_wall(antenna.array.mesh, up, wall)
+
+    assert share(wide) == 1.0
+    assert share(half.translate((3.0, 0.0, 0.0))) == pytest.approx(0.5, abs=0.12)
+    assert share(wide.translate((0.0, 0.0, -3.0))) == 0.0  # behind the antenna
 
 
 def test_every_method_states_an_error_and_what_it_leaves_out():
@@ -332,3 +342,91 @@ def test_the_published_case_that_the_wall_model_gets_wrong_is_refused():
     assert "reflects" in text
     assert "wavelengths of the antenna" in text
     assert "length" in text or "slender" in text
+
+
+def test_a_scan_that_would_fill_the_memory_is_refused_before_it_is_built():
+    """The antenna's currents grow with the square of the number of gimbal positions."""
+    wide = {"size_x_m": 10 * L}
+    tracemalloc.start()
+    text = objections(dish(None, aperture=wide, theta=np.linspace(-60, 60, 121), memory_limit_gb=8))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert "121 gimbal positions need" in text
+    assert peak < 2e8
+
+
+def test_the_memory_of_the_antenna_is_about_what_the_plan_counts():
+    from edgecem.planner_fixed import build, memory_gb, source_count
+
+    p = Problem.from_dict(dish(None, theta=range(-20, 21, 5)))
+    own = build(p, (), F).own
+    counted = memory_gb(own.n_cases, 0, 9 * source_count(p, ()))
+    assert 1 < counted * 1e9 / (own.jdl.nbytes + own.mdl.nbytes) < 5
+
+
+@pytest.mark.parametrize("arm", [0.0, 0.2])
+def test_gimbal_positions_whose_outlines_lie_on_each_other_can_be_planned(arm):
+    square = {"shape": "rectangular", "size_x_m": 3 * L, "size_y_m": 3 * L, "arm_m": arm * L}
+    assert planner.plan(dish(None, theta=(-90, 0, 90), aperture=square)).feasible
+
+
+def near(path, radome=DOME, **extra):
+    problem = dish(radome, **extra)
+    del problem["aperture"]
+    return problem | {"near_field": {"path": str(path)}}
+
+
+def boxed(source, size, frequency=F):
+    """The field of ``source`` on a box ``size`` wavelengths wide."""
+    x = C0 / frequency
+    mesh = box(size * L, size * L, 1.2 * L, 0.2 * min(x, L))
+    e, h = source.fields(wavenumber(frequency), np.ascontiguousarray(mesh.centroids))
+    return NearField(frequency, mesh.centroids, mesh.normals, mesh.areas, e[:, :, 0], h[:, :, 0])
+
+
+def test_an_imported_antenna_is_judged_by_its_beam_and_not_by_the_surface_around_it(tmp_path):
+    """A small antenna in a wide box was taken for a wide one."""
+    small = Aperture.circular(0.8 * L).sources(F).combine(SUM)
+    path = write_csv(tmp_path / "small.csv", boxed(small, 2.6))
+    work = planner.plan(near(path))
+    assert work.geometry.facts["surface_size_wavelengths"][0] > 2.5
+    assert "degrees wide at half power" in objections(near(path))
+    assert planner.plan(near(path, radome=None)).feasible
+
+
+def test_an_imported_beam_that_looks_to_the_side_is_refused_behind_a_radome(tmp_path):
+    flat = Aperture.circular(2.4 * L).sources(F).combine(SUM)
+    across = np.exp(-1j * wavenumber(F) * np.sin(np.radians(25)) * flat.points[:, 0])
+    steered = replace(
+        flat, jdl=flat.jdl * across[:, None, None], mdl=flat.mdl * across[:, None, None]
+    )
+    path = write_csv(tmp_path / "steered.csv", boxed(steered, 2.8))
+    text = objections(near(path, DOME | {"radius_m": 3 * L}))
+    away = re.search(r"beam points (\d+) degrees away", text)
+    assert 20 <= int(away[1]) <= 30
+
+
+def test_the_radome_must_clear_the_surfaces_of_every_frequency(tmp_path):
+    """The larger one belongs to the lower frequency."""
+    low = 0.8 * F
+    source = Aperture.circular(2 * L, edge_taper_db=10)
+    rows = [boxed(source.sources(f).combine(SUM), size, f) for f, size in ((F, 2.4), (low, 3.6))]
+    path = write_csv(tmp_path / "two.csv", rows)
+    alone = planner.plan(near(path, DOME | {"radius_m": 2.9 * L}))
+    both = planner.plan(near(path, DOME | {"radius_m": 2.9 * L}) | {"frequencies_hz": [low, F]})
+    gap = [w.geometry.facts["radome_gap_wavelengths"] for w in (alone, both)]
+    assert gap[0] > 0.8
+    assert gap[1] < 0.5
+    assert any("surface with the imported field" in x for c in both.rejected for x in c.objections)
+
+
+def test_the_error_of_the_null_follows_the_wider_beam():
+    """A long narrow panel has a wide beam across its short side."""
+    from edgecem.fixed import aperture_antenna
+    from edgecem.planner_fixed import null_shifts
+
+    panel, disc = (
+        aperture_antenna(a, C0) for a in (Aperture.rectangular(6.0, 2.0), Aperture.circular(6.0))
+    )
+    stated = [null_shifts("ogive", a, a, 0.0, 0.0)["null_shift_error_deg"] for a in (panel, disc)]
+    assert stated[0] > 2 * stated[1]

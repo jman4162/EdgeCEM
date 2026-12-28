@@ -109,8 +109,13 @@ class Aperture:
         The quadrants are in the order (+x +y), (-x +y), (-x -y), (+x -y). All four driven with
         weights of 1/2, which is unit total power, radiate half a watt.
         """
-        k = wavenumber(frequency)
-        xy, area, field = self.samples(spacing or SPACING * wavelength(frequency))
+        out = self.unscaled(spacing or SPACING * wavelength(frequency))
+        scale = np.sqrt(0.5 / out.combine(SUM).radiated_power(wavenumber(frequency))[0])
+        return PointSources(out.points, scale * out.jdl, scale * out.mdl)
+
+    def unscaled(self, spacing: float) -> PointSources:
+        """The same currents for 1 V/m at the centre, without working out what they radiate."""
+        xy, area, field = self.samples(spacing)
         points = np.column_stack([xy, np.zeros(len(xy))])
         turn = np.radians(self.polarization_deg)
         e: FloatArray = (area * field)[:, None] * [np.cos(turn), np.sin(turn), 0.0]
@@ -121,9 +126,7 @@ class Aperture:
         own = (quadrant[:, None] == np.arange(4)).astype(complex)
         j = (-e / ETA0)[:, :, None] * own[:, None, :]
         m = (-np.cross(up, e))[:, :, None] * own[:, None, :]
-        out = PointSources(points, j, m)
-        scale = np.sqrt(0.5 / out.combine(SUM).radiated_power(k)[0])
-        return PointSources(points, scale * out.jdl, scale * out.mdl)
+        return PointSources(points, j, m)
 
 
 SUM: ComplexArray = np.array([0.5, 0.5, 0.5, 0.5], dtype=complex)

@@ -239,6 +239,7 @@ def register_tools(
         out: Annotated[
             str | None, Field(description="Write it as this .csv file, for near_field.path")
         ] = None,
+        replace: Annotated[bool, Field(description="Let ``out`` replace a file")] = False,
     ) -> dict[str, Any]:
         """Check an antenna's near field, and convert it for use in a problem.
 
@@ -249,7 +250,7 @@ def register_tools(
 
         def work() -> dict[str, Any]:
             target = None if out is None else write_path(out)
-            reply = near_field(read_path(source), target)
+            reply = near_field(read_path(source), target, replace)
             return reply if out is None else {**reply, "file": out}
 
         return await _guard(work)

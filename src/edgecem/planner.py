@@ -411,7 +411,7 @@ def build_geometry(problem: Problem, near: tuple[NearField, ...] = ()) -> Geomet
     """
     short = wavelength(max(problem.frequencies_hz))
     long = wavelength(min(problem.frequencies_hz))
-    fixed = None if problem.array is not None else planner_fixed.outline_at_top(problem, near)
+    fixed = None if problem.array is not None else planner_fixed.placement(problem, near)
     array = _build_array(problem, short) if fixed is None else fixed.array
     radome = None if problem.radome is None else _build_radome(problem.radome, 0.14 * short)
     platform = None
@@ -637,13 +637,15 @@ def _assess_fixed(p: Problem, g: Geometry) -> Choice:
     wall = 0 if g.radome is None else g.radome.mesh.n_triangles
     ports = 4 if p.aperture is not None else 1
     cases = ports * g.facts["gimbal_positions"]
-    memory, limit = planner_fixed.memory_gb(cases, wall), _memory_limit_gb(p)
+    sources = planner_fixed.source_count(p, g.near_fields)
+    memory = planner_fixed.memory_gb(cases, wall, sources * g.facts["gimbal_positions"])
+    limit = _memory_limit_gb(p)
     if memory > limit:
         against.append(
             f"{g.facts['gimbal_positions']} gimbal positions need {memory:.1f} GB and the limit is "
             f"{limit:.1f} GB; scan fewer angles at a time"
         )
-    minutes = planner_fixed.minutes(p, planner_fixed.source_count(p, g.near_fields), cases, wall)
+    minutes = planner_fixed.minutes(p, sources, cases, wall)
     if minutes > p.time_limit_min:
         against.append(f"about {minutes:.0f} min against a limit of {p.time_limit_min:g}")
     # unknowns: two components of the electric and of the magnetic current on each triangle

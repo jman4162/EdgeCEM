@@ -282,16 +282,17 @@ def _settle(
     rays: FloatArray | None,
     tolerance: float,
     most: int,
+    each: Sequence[slice] = (slice(None),),
 ) -> tuple[_Currents, tuple[float, ...]]:
     """Add what the wall sends to itself, and what the antenna sends back, until little is left.
 
     ``first`` is the wall's response to the antenna's own field. ``react`` takes the wall currents
     of the latest pass and returns the field that the antenna answers with, or is ``None`` for an
     antenna that lets waves from outside pass. Returns the wall currents and the size of each pass
-    relative to the first.
+    relative to the first, for the worst of the sets of excitations in ``each``.
     """
     (j, m), back = first
-    reference = _size(j, m)
+    reference = [_size(j[:, :, x], m[:, :, x]) for x in each]
     step_j, step_m = j, m
     history = [1.0]
     for _ in range(most):
@@ -305,7 +306,8 @@ def _settle(
             step_j, step_m = j1 + step_j, m1 + step_m
             back = (back1[0] + back[0], back1[1] + back[1])
         j, m = j + step_j, m + step_m
-        history.append(_size(step_j, step_m) / reference if reference > 0 else 0.0)
+        steps = [_size(step_j[:, :, x], step_m[:, :, x]) for x in each]
+        history.append(max(s / r if r > 0 else 0.0 for s, r in zip(steps, reference, strict=True)))
         if history[-1] < tolerance:
             break
     return (j, m), tuple(history)
@@ -384,6 +386,11 @@ class _Wall:
         self.k = wavenumber(frequency)
         self.normals, self.area = normals, area
         self._arriving = self._steep = 0.0
+
+    @property
+    def met(self) -> tuple[float, float]:
+        """Power of the antenna that met the wall so far, and the part beyond 70 degrees."""
+        return self._arriving, self._steep
 
     @property
     def grazing_fraction(self) -> float:

@@ -130,11 +130,14 @@ def capabilities() -> dict[str, Any]:
     }
 
 
-def near_field(source: str | Path, out: str | Path | None = None) -> dict[str, Any]:
+def near_field(
+    source: str | Path, out: str | Path | None = None, replace: bool = False
+) -> dict[str, Any]:
     """Check an antenna's near field, and write it as the CSV file that a problem can name.
 
     ``source`` is such a file or an HFSS ``.and`` description. A field that cannot be that of an
-    antenna inside its surface raises ``ValueError``, and nothing is written.
+    antenna inside its surface raises ``ValueError``, and nothing is written. So does an ``out``
+    that exists, unless ``replace`` is set.
     """
     source = Path(source)
     kind = source.suffix.lower()
@@ -142,6 +145,8 @@ def near_field(source: str | Path, out: str | Path | None = None) -> dict[str, A
         raise ValueError("a near field is a .csv file, or a .and file that HFSS exports")
     if out is not None and Path(out).suffix.lower() != ".csv":
         raise ValueError(f"near fields are written as .csv files; {Path(out).name!r} is not one")
+    if out is not None and Path(out).exists() and not replace:
+        raise ValueError(f"{Path(out).name} exists; give another name, or ask to replace it")
     fields = read_csv(source) if kind == ".csv" else read_hfss(source)
     rows = [_field_facts(d) for d in fields]
     reply: dict[str, Any] = {"status": "ok", "frequencies": rows}

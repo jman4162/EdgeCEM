@@ -20,7 +20,9 @@ radiated power is reported for a person to judge.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
+import os
 import re
 import warnings
 from collections.abc import Iterable, Sequence
@@ -31,10 +33,10 @@ from typing import Any, NoReturn
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError
 
-from edgecem.constants import wavelength, wavenumber
+from edgecem.constants import ETA0, wavelength, wavenumber
 from edgecem.fixed import FixedAntenna
 from edgecem.mesh import Mesh
-from edgecem.results import AccuracyWarning, ComplexArray, Diagnostics, FloatArray
+from edgecem.results import AccuracyWarning, ComplexArray, Diagnostics, FloatArray, directions
 from edgecem.sources import PointSources, huygens_source
 
 COLUMNS = (
@@ -45,6 +47,7 @@ INSIDE_LIMIT = 0.05  # field left inside, as a share of the field on the surface
 CLEAR = 2.0  # how much more the opposite time convention must leave inside to be ruled out
 _POWER_LIMIT = 0.05  # difference between power through the surface and power radiated
 _MAX_ROWS = 400_000
+_CHECKED: dict[str, dict[str, float]] = {}  # the last few answers of NearField.check
 _LENGTHS = {
     "m": 1.0, "meter": 1.0, "cm": 1e-2, "mm": 1e-3, "um": 1e-6, "nm": 1e-9,
     "ft": 0.3048, "in": 0.0254, "mil": 2.54e-5, "uin": 2.54e-8,
@@ -109,20 +112,7 @@ class NearField:
 
     def outline(self) -> Mesh:
         """The convex surface around the points, for distances and pictures."""
-        hull = self._hull()
-        mesh = Mesh(hull.points[hull.vertices], _renumber(hull), regions=("near field",))
-        limit = 0.3 * wavelength(self.frequency)
-        while mesh.max_edge > limit:
-            mesh = _split(mesh, limit)
-        return mesh.oriented_outward()
-
-    def _hull(self) -> ConvexHull:
-        grid = 1e-6 * float(np.ptp(self.points, axis=0).max())  # points at a pole are one point
-        distinct = np.unique(np.round(self.points / grid), axis=0) * grid
-        try:
-            return ConvexHull(distinct)
-        except QhullError as error:
-            raise ValueError(f"{self.name}: the points do not enclose a volume") from error
+        return enclosing([self])
 
     def check(self) -> dict[str, float]:
         """Test that this is the field of an antenna inside the surface; refuse it if not.
@@ -130,8 +120,23 @@ class NearField:
         Returns the power through the surface and the power that the equivalent currents radiate,
         in watts, the field they leave inside, as a share of the field on the surface, and how many
         times more the opposite time convention would leave. If that is below :data:`CLEAR`, the
-        data does not tell which convention it has; far below 1, it has the wrong one.
+        data does not tell which convention it has; far below 1, it has the wrong one. Two more describe
+        the beam in degrees: how far from z it points, and its half-power width where it is widest.
+
+        It keeps to one thread, so it may run beside a solve, and remembers the last few answers.
         """
+        digest = hashlib.sha256(repr((self.name, self.frequency)).encode())
+        for x in (self.points, self.normals, self.area, self.e, self.h):
+            digest.update(x.tobytes())
+        key = digest.hexdigest()
+        facts = _CHECKED.get(key)
+        if facts is None:
+            facts = _CHECKED[key] = self._check()
+            for old in list(_CHECKED)[:-16]:
+                _CHECKED.pop(old, None)
+        return dict(facts)
+
+    def _check(self) -> dict[str, float]:
         total = float(self.area.sum())
         if np.linalg.norm(self.area @ self.normals) > 0.02 * total:
             self._refuse(
@@ -142,9 +147,12 @@ class NearField:
         spread = self.points - middle
         if np.sum(self.area * np.sum(spread * self.normals, axis=1)) <= 0:
             self._refuse("the normals point inward; they must point away from the antenna")
-        hull = self._hull()
         some = self.points[:: max(1, len(self.points) // 2000)]
-        depth = -(some @ hull.equations[:, :3].T + hull.equations[:, 3]).max(axis=1)
+        highest = np.full(len(some), -np.inf)
+        facets = _hull(self.points, self.name).equations
+        for few in np.array_split(facets, len(facets) // 1000 + 1):  # 130,000 on a fine sphere
+            highest = np.maximum(highest, (some @ few[:, :3].T + few[:, 3]).max(axis=1))
+        depth = -highest
         if depth.max() > 0.05 * np.ptp(self.points, axis=0).max():
             self._refuse("the surface is not convex, so points lie well inside its outline")
         if self.power <= 0:
@@ -155,12 +163,13 @@ class NearField:
         on = np.sqrt(np.sum(self.area[:, None] * np.abs(self.e) ** 2) / total)
 
         def left(currents: PointSources) -> float:
-            e, _ = currents.fields(k, np.ascontiguousarray(inside))
+            e, _ = currents.fields(k, np.ascontiguousarray(inside), alone=True)
             return float(np.sqrt(np.mean(np.sum(np.abs(e[:, :, 0]) ** 2, axis=1))) / on)
 
         share = left(source)
         turned = left(PointSources(source.points, source.jdl.conj(), source.mdl.conj()))
-        radiated = float(source.radiated_power(k)[0])
+        theta, phi, weight, intensity = source.all_around(k, alone=True)
+        radiated = float(weight @ intensity[:, 0])
         facts = {
             "power_through_surface_w": self.power,
             "radiated_power_w": radiated,
@@ -187,10 +196,41 @@ class NearField:
                 f"{self.power:.3g} W flow through the surface but its currents radiate "
                 f"{radiated:.3g} W; the areas or the samples do not fit the field"
             )
-        return facts
+        f_z = source.far_field(k, [0.0], [0.0], alone=True)
+        on_axis = sum(float(np.abs(x[0, 0]) ** 2) for x in f_z) / (2 * ETA0)
+        top = int(np.argmax(intensity[:, 0]))
+        off = 0.0 if on_axis >= intensity[top, 0] else float(theta[top])
+        azimuth = float(phi[top]) if off else 0.0
+        ahead, up = directions(off, azimuth), directions(off + np.pi / 2, azimuth)
+        turns = np.radians(np.arange(0, 180, 15))
+        planes = [np.cos(a) * up + np.sin(a) * np.cross(ahead, up) for a in turns]
+        widths = [source.beamwidth(k, ahead, u, alone=True) for u in planes]
+        return facts | {
+            "beam_points_off_z_deg": float(np.degrees(off)),
+            "widest_beamwidth_deg": float(np.degrees(max(widths))),
+        }
 
     def _refuse(self, why: str) -> NoReturn:
         raise ValueError(f"{self.name} at {self.frequency / 1e9:g} GHz: {why}")
+
+
+def enclosing(data: Sequence[NearField]) -> Mesh:
+    """The convex surface around the points of every entry, for distances and pictures."""
+    hull = _hull(np.concatenate([d.points for d in data]), data[0].name)
+    mesh = Mesh(hull.points[hull.vertices], _renumber(hull), regions=("near field",))
+    limit = 0.3 * wavelength(max(d.frequency for d in data))
+    while mesh.max_edge > limit:
+        mesh = _split(mesh, limit)
+    return mesh.oriented_outward()
+
+
+def _hull(points: FloatArray, name: str) -> ConvexHull:
+    grid = 1e-6 * float(np.ptp(points, axis=0).max())  # points at a pole are one point
+    distinct = np.unique(np.round(points / grid), axis=0) * grid
+    try:
+        return ConvexHull(distinct)
+    except QhullError as error:
+        raise ValueError(f"{name}: the points do not enclose a volume") from error
 
 
 def near_field_antenna(
@@ -267,16 +307,24 @@ def read_csv(path: str | Path) -> list[NearField]:
 
 
 def write_csv(path: str | Path, data: NearField | Iterable[NearField], comment: str = "") -> Path:
-    """Write one or more frequencies in the format that :func:`read_csv` reads."""
+    """Write one or more frequencies in the format that :func:`read_csv` reads.
+
+    A file of that name is replaced only once the new one is complete.
+    """
     path = Path(path)
-    with path.open("w", encoding="ascii", errors="replace") as out:
-        out.writelines(f"# {line}\n" for line in comment.splitlines())
-        out.write("# peak phasors, exp(+j omega t), SI units\n" + COLUMNS + "\n")
-        for d in [data] if isinstance(data, NearField) else data:
-            parts = [np.stack([v.real, v.imag], axis=2).reshape(len(v), 6) for v in (d.e, d.h)]
-            first = np.full((len(d.points), 1), d.frequency)
-            table = np.hstack([first, d.points, d.normals, d.area[:, None], *parts])
-            np.savetxt(out, table, delimiter=",", fmt="%.10g")
+    unfinished = path.with_name(f".{path.name}.{os.getpid()}")
+    try:
+        with unfinished.open("w", encoding="ascii", errors="replace") as out:
+            out.writelines(f"# {line}\n" for line in comment.splitlines())
+            out.write("# peak phasors, exp(+j omega t), SI units\n" + COLUMNS + "\n")
+            for d in [data] if isinstance(data, NearField) else data:
+                parts = [np.stack([v.real, v.imag], axis=2).reshape(len(v), 6) for v in (d.e, d.h)]
+                first = np.full((len(d.points), 1), d.frequency)
+                table = np.hstack([first, d.points, d.normals, d.area[:, None], *parts])
+                np.savetxt(out, table, delimiter=",", fmt="%.10g")
+        unfinished.replace(path)
+    finally:
+        unfinished.unlink(missing_ok=True)
     return path
 
 

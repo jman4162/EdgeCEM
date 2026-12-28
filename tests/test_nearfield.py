@@ -1,5 +1,6 @@
 """Imported near fields: what the check accepts and refuses, and the two file formats."""
 
+import tracemalloc
 from dataclasses import replace
 
 import numpy as np
@@ -249,3 +250,41 @@ def test_an_imported_dish_behind_a_wall_matches_the_dish(tmp_path):
         loss.append(compare(bare, cover_fixed(bare, radome), [0]).insertion_loss[0])
     assert loss[0] > 0.1
     assert loss[1] == pytest.approx(loss[0], abs=0.05)
+
+
+def test_a_finely_sampled_sphere_is_checked_within_little_memory():
+    """Every one of its samples is a corner of the convex surface around it."""
+    t, p = np.meshgrid(np.radians(np.arange(1, 180, 2)), np.radians(np.arange(0, 360, 1.5)))
+    n = np.stack([np.sin(t) * np.cos(p), np.sin(t) * np.sin(p), np.cos(t)], axis=-1).reshape(-1, 3)
+    n = np.ascontiguousarray(n)
+    area = (np.sin(t) * np.radians(2) * np.radians(1.5) * 2.1**2).ravel()
+    e, h = SOURCE.fields(K, 2.1 * n)
+    data = NearField(F, 2.1 * n, n, area, e[:, :, 0], h[:, :, 0])
+    tracemalloc.start()
+    data.check()
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 2.5e8  # all at once took 700 MB
+
+
+def test_the_check_tells_how_wide_the_beam_is_and_where_it_points():
+    facts = around(SHAPES["sphere"]).check()
+    assert facts["widest_beamwidth_deg"] == pytest.approx(21.6, abs=0.2)
+    assert facts["beam_points_off_z_deg"] == 0
+    panel = Aperture.rectangular(3.0, 2.0).sources(F).combine(SUM)
+    facts = around(SHAPES["box"], panel).check()
+    assert facts["widest_beamwidth_deg"] == pytest.approx(25.2, abs=0.3)
+
+
+def test_a_file_is_replaced_only_by_a_complete_one(tmp_path):
+    path = write_csv(tmp_path / "a.csv", around(SHAPES["box"]))
+    before = path.read_bytes()
+
+    def breaks_off():
+        yield around(SHAPES["box"])
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        write_csv(path, breaks_off())
+    assert path.read_bytes() == before
+    assert [x.name for x in tmp_path.iterdir()] == ["a.csv"]

@@ -61,16 +61,16 @@ is not looking in.
 
 | Gimbal | `insertion_loss_db` | `null_shift_deg` | `null_shift_error_deg` |
 |---|---|---|---|
-| 0° | 0.12 | 0.00 | 0.34 |
-| 20° | 0.17 | 0.32 | 0.34 |
-| 40° | 0.01 | 0.21 | 0.34 |
+| 0° | 0.12 | 0.00 | 0.31 |
+| 20° | 0.17 | 0.32 | 0.31 |
+| 40° | 0.01 | 0.21 | 0.31 |
 
 `insertion_loss_db` is the gain lost in the main beam. `null_shift_deg` is the boresight error of a tracking
 radar: how far the null between the two halves of the antenna moves. Straight ahead it must vanish by symmetry.
 
-The last column is how wrong the shift may be. Here it is larger than the shift itself. The honest reading is
-that the radome bends the beam by less than about 0.7 degrees, and not that it bends it by 0.32. The error is
-1.5% of this antenna's beamwidth of 22 degrees. A wider antenna has a narrower beam and a smaller error in
+The last column is how wrong the shift may be. Here it is about as large as the shift itself. The honest reading
+is that the radome bends the beam by less than about 0.6 degrees, and not that it bends it by 0.32. The error is
+1.5% of this antenna's beamwidth of 21 degrees. A wider antenna has a narrower beam and a smaller error in
 proportion.
 
 ## Change the wall

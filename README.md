@@ -291,8 +291,8 @@ edgecem-apab mcp serve       # both tool sets from one server
 | Array under ogives, single wall or sandwich, insertion loss | Same | 0.1 to 0.5 dB |
 | Dish in spherical shells, main beam | Exact series | 0.04 dB RMS at worst, target was 0.3 |
 | Dish under ogives with solid walls, insertion loss | Meep | 0.11 dB at worst, target was 0.5 |
-| Dish under ogives with sheet or sandwich walls, insertion loss | Wall solved by the moment method | 0.28 dB at worst |
-| Same, shift of the tracking null | Same | 0.10 degrees at worst for a dish 3 wavelengths wide, 0.35 for one of 2 |
+| Dishes and a rectangular panel under ogives with sheet or sandwich walls, insertion loss | Wall solved by the moment method | 0.28 dB at worst |
+| Same, shift of the tracking null | Same | 0.13 degrees at worst for antennas 3 wavelengths wide, 0.35 for a dish of 2 |
 | Published 7 GHz ogive with a dense wall and a metal tip, which the planner refuses | CST, read from the paper | 0.6 dB in loss and 0.8 degrees in the null at worst, targets were 0.4 and 0.2 |
 | 4x4 array on an aircraft, physical optics, main beam | Full method of moments | 0.4 dB RMS |
 | Dipole without a ground plane on the aircraft, main beam | Same | 1.2 dB RMS, 2.9 dB at worst |

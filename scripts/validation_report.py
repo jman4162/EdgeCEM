@@ -542,6 +542,12 @@ def near_fields() -> Iterator[Row]:
     )
 
 
+def _said(a: Aperture) -> str:
+    if a.shape == "rectangular":
+        return f"Panel {a.size_x:g} by {a.size_y:g} without taper"
+    return f"Dish {a.size_x:g} across" + ("" if a.edge_taper_db else " without taper")
+
+
 def dishes() -> Iterator[Row]:
     """Antennas whose field is given, bare and behind walls."""
     off = []
@@ -598,12 +604,12 @@ def dishes() -> Iterator[Row]:
             m.loss_db < 0.5,
         )
     stated = {"ogive": WALL_OGIVE, "dome": WALL_DOME, "flat": WALL_FLAT}
-    for name, (_, size, _, beams_at) in dish_walls.SHEETS.items():
+    for name, (_, antenna, _, beams_at) in dish_walls.SHEETS.items():
         shape = name.split()[0].strip(",")
         e = dish_walls.against_sheets(name)
         limit, share = stated[shape].error_db, NULL_ERROR[shape]
         yield Row(
-            f"Dish {size:g} across, {name.removesuffix(', dish of 2')}, {len(beams_at)} beams to "
+            f"{_said(antenna)}, {', '.join(name.split(', ')[:2])}, {len(beams_at)} beams to "
             f"{max(t for t, _ in beams_at):.0f} degrees",
             "Moment method with the wall as sheets",
             f"as stated: < {limit} dB loss, null < {share:.1%} of the beamwidth",

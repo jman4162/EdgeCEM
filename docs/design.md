@@ -98,9 +98,21 @@ The planner takes them only inside the range that was compared with other soluti
 | Greatest length over radius | | 2.5 | |
 | Greatest gimbal angle | 60° | 60° | 45° |
 
-Every shape needs 0.5 of room between the antenna and the wall at every position, an antenna at least 2 across, a wall at
-most 0.32 thick, and a radome that all of the beam meets: every ray from the antenna along the beam must hit it. The limits on
-reflection are those for arrays. Together with a platform they are refused, because nothing was checked.
+Every shape needs 0.5 of room between the antenna and the wall at every position, a wall at most 0.32 thick, and a radome
+that all of the beam meets: every ray from the antenna along the beam must hit it. The limits on reflection are those for
+arrays. Together with a platform they are refused, because nothing was checked.
+
+The antenna must be at least 2 across, with or without a radome. Its size does not say how wide its beam is, and an
+imported field shows only the size of the surface around it. Behind a radome the beam at the lowest frequency may
+therefore be at most 33° wide at half power, which is that of a dish 2 across with a 10 dB taper. An imported beam that
+points away from z by more than half its width is refused too, because the planner looks for the wall along z.
+
+The error of the null is a share of the half-power beamwidth of the bare beam, along the side of the antenna where it is
+wider. Most of the comparisons are for dishes with a 10 dB taper. A dish without taper and a panel of 3 by 2 stayed within
+the same share under an ogive.
+
+Planning computes no currents for the gimbal positions, and what it does compute keeps to one thread. An agent may plan
+while something else solves, and Numba stops the process when two threads enter parallel code.
 
 A published 7 GHz ogive shows what lies beyond the limits. It breaks three of them, and there the null's shift was wrong by
 up to 0.8 degrees ([validation](validation.md)). That comparison is also the only one with a metal tip, so metal tips stay out

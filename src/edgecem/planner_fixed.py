@@ -6,20 +6,34 @@ comparisons that the evidence names; outside them the planner refuses.
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import replace
 from typing import Any
 
 import numpy as np
 
-from edgecem.apertures import SPACING, Aperture
-from edgecem.constants import wavelength
-from edgecem.fixed import FixedAntenna, aperture_antenna, boresight_error, cover_fixed
-from edgecem.interop.nearfield import CLEAR, NearField, at_frequency, near_field_antenna, read_csv
+from edgecem.apertures import SPACING, SUM, Aperture
+from edgecem.constants import wavelength, wavenumber
+from edgecem.fixed import (
+    FixedAntenna,
+    Placement,
+    aperture_antenna,
+    boresight_error,
+    cover_fixed,
+    place_on_gimbal,
+)
+from edgecem.interop.nearfield import (
+    CLEAR,
+    NearField,
+    at_frequency,
+    enclosing,
+    near_field_antenna,
+    read_csv,
+)
+from edgecem.mesh import Mesh
 from edgecem.methods import Method
-from edgecem.problem import Problem, RadomeSpec
+from edgecem.problem import ApertureSpec, Problem, RadomeSpec
 from edgecem.radome import Radome
-from edgecem.results import AccuracyWarning, FloatArray
+from edgecem.results import FloatArray
 
 _NO_SCATTERING = (
     "waves that the radome sends back pass through the antenna, whose hardware would scatter them"
@@ -27,7 +41,8 @@ _NO_SCATTERING = (
 APERTURE = Method(
     "given aperture field",
     0.1,
-    "directivity of tapered dishes against the closed form: within 0.07 dB",
+    "directivity of dishes 2 to 12 wavelengths across, with and without taper, against closed forms: "
+    "within 0.07 dB",
     (
         (
             "the field across the aperture is taken from its size and taper, with constant phase; "
@@ -74,13 +89,13 @@ WALL_DOME = Method(
 WALL_OGIVE = replace(
     WALL_DOME,
     error_db=0.3,
-    evidence="dishes under ogives of 1.8 to 2.5 wavelengths base radius, gimbal to 60 degrees in both "
-    "planes: loss within 0.28 dB of moment-method sheets, and within 0.11 dB of Meep for solid walls "
+    evidence="dishes, and a panel of 3 by 2 wavelengths, under ogives of 1.8 to 2.5 wavelengths base "
+    "radius, gimbal to 60 degrees in both planes: loss within 0.28 dB of moment-method sheets, and within 0.11 dB of Meep for solid walls "
     "straight ahead; main beam within 0.21 dB RMS",
     approximations=(*_WALL_LEFT_OUT, "the tip is sharper than the model allows for"),
     pointing=_nulls(
         "ogive",
-        "0.1 degrees for a dish 3 wavelengths wide and 0.35 for one of 2",
+        "0.13 degrees for antennas 3 wavelengths wide and 0.35 for one of 2",
     ),
 )
 WALL_FLAT = replace(
@@ -98,6 +113,7 @@ _LEAST_RADIUS = {"dome": 2.2, "ogive": 1.8}
 _SLENDEREST = 2.5  # length over base radius of an ogive
 _THICKEST = 0.32  # wavelengths
 _SMALLEST = 2.0  # wavelengths across the antenna
+_WIDEST_BEAM = 33.0  # degrees; a dish 2 wavelengths across with a 10 dB taper has 32
 _WIDEST = {"dome": 60.0, "ogive": 60.0, "flat": 45.0}  # degrees
 
 
@@ -132,13 +148,15 @@ def near_fields(p: Problem) -> tuple[NearField, ...]:
     return tuple(at_frequency(data, f) for f in p.frequencies_hz)
 
 
+def _aperture(a: ApertureSpec) -> Aperture:
+    size_y = a.size_x_m if a.size_y_m is None else a.size_y_m
+    return Aperture(a.shape, a.size_x_m, size_y, a.edge_taper_db, a.polarization_deg)
+
+
 def build(p: Problem, data: tuple[NearField, ...], frequency: float) -> FixedAntenna:
     """The bare antenna at every gimbal position."""
     if p.aperture is not None:
-        a = p.aperture
-        size_y = a.size_x_m if a.size_y_m is None else a.size_y_m
-        shape = Aperture(a.shape, a.size_x_m, size_y, a.edge_taper_db, a.polarization_deg)
-        return aperture_antenna(shape, frequency, pointing_of(p), a.arm_m)
+        return aperture_antenna(_aperture(p.aperture), frequency, pointing_of(p), p.aperture.arm_m)
     assert p.near_field is not None
     return near_field_antenna(at_frequency(data, frequency), pointing_of(p), p.near_field.arm_m)
 
@@ -153,39 +171,54 @@ def source_count(p: Problem, data: tuple[NearField, ...]) -> int:
     return int(area / (SPACING * short) ** 2)
 
 
+def placement(p: Problem, data: tuple[NearField, ...]) -> Placement:
+    """Where the gimbal puts the antenna, for distances and pictures.
+
+    Of an imported field this is the surface that holds those of every frequency. Nothing is
+    computed about what the antenna radiates, so this may run beside a solve.
+    """
+    if p.aperture is not None:
+        outline = _aperture(p.aperture).outline(0.5 * wavelength(max(p.frequencies_hz)))
+        return place_on_gimbal(outline, pointing_of(p), 4, p.aperture.arm_m)
+    assert p.near_field is not None
+    return place_on_gimbal(enclosing(data), pointing_of(p), 1, p.near_field.arm_m)
+
+
 def facts(
-    p: Problem, antenna: FixedAntenna, data: tuple[NearField, ...], radome: Radome | None
+    p: Problem, antenna: Placement, data: tuple[NearField, ...], radome: Radome | None
 ) -> dict[str, Any]:
     """What the choice depends on, and an agent may want to know."""
     long = wavelength(min(p.frequencies_hz))
+    out: dict[str, Any] = {"gimbal_positions": len(antenna.beams)}
     if p.aperture is not None:  # its outline is a polygon, which is a little narrower
-        across = [p.aperture.size_x_m, p.aperture.size_y_m or p.aperture.size_x_m]
+        shape = _aperture(p.aperture)
+        sizes = sorted((shape.size_x, shape.size_y))
+        out["antenna_size_wavelengths"] = [round(float(x) / long, 2) for x in sizes]
+        source = shape.unscaled(SPACING * long).combine(SUM)
+        ahead, k = np.array([0.0, 0.0, 1.0]), wavenumber(min(p.frequencies_hz))
+        widest = max(np.degrees(source.beamwidth(k, ahead, u, alone=True)) for u in np.eye(3)[:2])
     else:
-        first = antenna.one_beam(*pointing_of(p)[0])
-        across = list(np.ptp(first.array.mesh.vertices @ first.beams[0].turn, axis=0)[:2])
-    out: dict[str, Any] = {
-        "gimbal_positions": len(antenna.beams),
-        "antenna_size_wavelengths": [round(float(x) / long, 2) for x in sorted(across)],
-    }
-    if data:
+        across = np.ptp(np.concatenate([d.points for d in data]), axis=0)[:2]
+        out["surface_size_wavelengths"] = [round(float(x) / long, 2) for x in sorted(across)]
         checked = [d.check() for d in data]
         out["near_field_check"] = checked
         out["near_field_convention_unclear"] = any(
             c["opposite_convention_leaves_times"] < CLEAR for c in checked
         )
+        widest = max(c["widest_beamwidth_deg"] for c in checked)
+    out["widest_beamwidth_deg"] = round(float(widest), 1)
     if radome is not None:
         out["beam_share_on_wall"] = {
             f"theta {np.degrees(b.theta):g}, phi {np.degrees(b.phi):g}": share
-            for b in antenna.beams
-            if (share := round(share_on_wall(antenna.one_beam(b.theta, b.phi), radome), 3)) < 1
+            for i, b in enumerate(antenna.beams)
+            if (share := round(share_on_wall(antenna.outline(i), b.turn[:, 2], radome), 3)) < 1
         }
     return out
 
 
-def share_on_wall(one: FixedAntenna, radome: Radome) -> float:
-    """Share of the rays along the beam, from points all over the antenna, that meet the wall."""
-    beam = one.beams[0].turn @ np.array([0.0, 0.0, 1.0])
-    start: FloatArray = one.array.mesh.vertices
+def share_on_wall(antenna: Mesh, beam: FloatArray, radome: Radome) -> float:
+    """Share of the rays along ``beam``, from points all over the antenna, that meet the wall."""
+    start = antenna.vertices
     c = radome.mesh.corners
     e1, e2 = c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]
     h = np.cross(beam, e2)
@@ -212,9 +245,25 @@ def objections(p: Problem, f: dict[str, Any]) -> list[str]:
             "the near field does not tell whether its phases are for exp(+j omega t); give finer "
             "samples or a surface closer to the antenna"
         )
+    if p.aperture is not None and (smallest := f["antenna_size_wavelengths"][0]) < _SMALLEST:
+        out.append(  # rounded to a hundredth of a wavelength
+            f"the antenna is {smallest:g} wavelengths across; the model was checked down to "
+            f"{_SMALLEST:g}"
+        )
     r = p.radome
     if r is None:
         return out
+    if f["widest_beamwidth_deg"] > _WIDEST_BEAM:
+        out.append(
+            f"the antenna's beam is {f['widest_beamwidth_deg']:g} degrees wide at half power; the "
+            f"wall model was checked up to {_WIDEST_BEAM:g}, for a dish 2 wavelengths across"
+        )
+    off = max((c["beam_points_off_z_deg"] for c in f.get("near_field_check", ())), default=0.0)
+    if off > f["widest_beamwidth_deg"] / 2:
+        out.append(
+            f"the imported beam points {off:.0f} degrees away from the antenna's z axis; the part "
+            "of the radome that it meets is worked out along z. Turn the antenna with theta_deg"
+        )
     long, short = f["longest_wavelength_m"], f["shortest_wavelength_m"]
     if f["radome_gap_wavelengths"] < _GAP:
         whom = "the antenna" if p.near_field is None else "the surface with the imported field"
@@ -244,12 +293,6 @@ def objections(p: Problem, f: dict[str, Any]) -> list[str]:
             f"the wall is {thick:.2f} wavelengths thick; the model was checked up to {_THICKEST:g}"
         )
     out += f["radome_reflects_too_much"]
-    smallest = f["antenna_size_wavelengths"][0]
-    if smallest < _SMALLEST:  # rounded to a hundredth of a wavelength
-        out.append(
-            f"the antenna is {smallest:g} wavelengths across; the model was checked down to "
-            f"{_SMALLEST:g}"
-        )
     widest = max(abs(t) for t in p.scan.theta_deg)
     if widest > _WIDEST[r.shape]:
         out.append(
@@ -264,9 +307,12 @@ def objections(p: Problem, f: dict[str, Any]) -> list[str]:
     return out
 
 
-def memory_gb(cases: int, wall: int) -> float:
-    """Fields and currents on the wall for every excitation, and what the solver needs beside."""
-    return 16 * 3 * cases * wall * 40 / 1e9
+def memory_gb(cases: int, wall: int, sources: int) -> float:
+    """Fields and currents on the wall and in the antenna for every excitation, and work space.
+
+    ``sources`` counts those of all gimbal positions, so that part grows with their square.
+    """
+    return 16 * 3 * cases * (wall * 40 + sources * 6) / 1e9
 
 
 def minutes(p: Problem, sources: int, cases: int, wall: int) -> float:
@@ -299,13 +345,6 @@ def solve(
     return (bare, None) if radome is None else (cover_fixed(bare, radome), bare)
 
 
-def outline_at_top(p: Problem, data: tuple[NearField, ...]) -> FixedAntenna:
-    """The antenna at the highest frequency, for its outline. What is unclear is reported later."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", AccuracyWarning)
-        return build(p, data, max(p.frequencies_hz))
-
-
 def null_shifts(
     shape: str, bare: FixedAntenna, covered: FixedAntenna, theta_deg: float, phi_deg: float
 ) -> dict[str, float]:
@@ -313,9 +352,12 @@ def null_shifts(
     along, across = boresight_error(
         bare, covered, float(np.radians(theta_deg)), float(np.radians(phi_deg))
     )
-    beamwidth = 70 * wavelength(bare.frequency) / bare.size  # of a dish with a 10 dB taper
+    one = bare.one_beam(np.radians(theta_deg), np.radians(phi_deg))
+    k, turn = wavenumber(bare.frequency), one.beams[0].turn
+    # the wider one, along either side of the antenna
+    beamwidth = np.degrees(max(one.own.beamwidth(k, turn[:, 2], turn[:, i]) for i in (0, 1)))
     return {
         "null_shift_deg": float(np.degrees(along)),
         "null_shift_across_deg": float(np.degrees(across)),
-        "null_shift_error_deg": round(NULL_ERROR[shape] * beamwidth, 3),
+        "null_shift_error_deg": round(float(NULL_ERROR[shape] * beamwidth), 3),
     }

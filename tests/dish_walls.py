@@ -54,7 +54,14 @@ def beam_error(bare, exact, got, theta_deg, phi_deg=0.0):
     return float(np.sqrt(np.mean((10 * np.log10(power[1] / power[0]))[lit] ** 2)))
 
 
-def errors(bare, exact, got, diameter, beams) -> Errors:
+def beamwidth(antenna: FixedAntenna) -> float:
+    """Half-power beamwidth in degrees along the narrower side of the antenna."""
+    b = antenna.beams[0]
+    one = antenna.one_beam(b.theta, b.phi).own
+    return float(np.degrees(max(one.beamwidth(K, b.turn[:, 2], b.turn[:, i]) for i in (0, 1))))
+
+
+def errors(bare, exact, got, beams) -> Errors:
     """What ``got`` gets wrong about the effect of the wall, over ``beams`` in degrees."""
     loss = np.array(
         [[compare(bare, x, [t], p).insertion_loss[0] for t, p in beams] for x in (exact, got)]
@@ -70,7 +77,7 @@ def errors(bare, exact, got, diameter, beams) -> Errors:
         loss_db=float(np.abs(loss[1] - loss[0]).max()),
         beam_db=max(beam_error(bare, exact, got, t, p) for t, p in beams),
         null_deg=off,
-        null_share=off * diameter / 70,
+        null_share=off / beamwidth(bare),
         largest_loss_db=float(np.abs(loss[0]).max()),
         largest_null_deg=float(np.abs(null[0]).max()),
     )
@@ -115,47 +122,60 @@ def _nose(stack, radius, length):
 
 
 WIDE = (0, 15, 30, 45, 60)
+DISH, SMALL = (Aperture.circular(d, edge_taper_db=10) for d in (3.0, 2.0))
 SHEETS = {
-    "ogive 2.4 by 5, one sheet": (lambda: _nose(ONE, 2.4, 5.0), 3.0, 0.3, turned(WIDE)),
-    "ogive 2.4 by 5, sandwich": (lambda: _nose(TWO, 2.4, 5.0), 3.0, 0.3, turned(WIDE)),
-    "ogive 2.4 by 5, light sandwich": (lambda: _nose(LIGHT, 2.4, 5.0), 3.0, 0.3, turned(WIDE)),
-    "ogive 2 by 5, sandwich, dish of 2": (lambda: _nose(TWO, 2.0, 5.0), 2.0, 0.3, turned(WIDE)),
+    "ogive 2.4 by 5, one sheet": (lambda: _nose(ONE, 2.4, 5.0), DISH, 0.3, turned(WIDE)),
+    "ogive 2.4 by 5, sandwich": (lambda: _nose(TWO, 2.4, 5.0), DISH, 0.3, turned(WIDE)),
+    "ogive 2.4 by 5, light sandwich": (lambda: _nose(LIGHT, 2.4, 5.0), DISH, 0.3, turned(WIDE)),
+    "ogive 2 by 5, sandwich, dish of 2": (lambda: _nose(TWO, 2.0, 5.0), SMALL, 0.3, turned(WIDE)),
     "ogive 2 by 4, sandwich": (
         lambda: Radome.ogive(TWO, 2.0, 4.0, 0.14),
-        3.0,
+        DISH,
         0.4,
         turned((0, 10, 20), (0.0,)),
     ),
     "ogive 1.8 by 4.5, sandwich, dish of 2": (
         lambda: Radome.ogive(TWO, 1.8, 4.5, 0.14),
-        2.0,
+        SMALL,
         0.4,
         turned((0, 10, 20), (0.0,)),
     ),
+    "ogive 2.4 by 5, sandwich, dish without taper": (
+        lambda: _nose(TWO, 2.4, 5.0),
+        Aperture.circular(3.0),
+        0.3,
+        turned(WIDE),
+    ),
+    "ogive 2.4 by 5, sandwich, panel of 3 by 2": (
+        lambda: _nose(TWO, 2.4, 5.0),
+        Aperture.rectangular(3.0, 2.0),
+        0.3,
+        turned(WIDE),
+    ),
     "dome 2.4, sandwich": (
         lambda: Radome.dome(TWO, 2.4, 0.15, np.radians(115)),
-        3.0,
+        DISH,
         0.3,
         turned(WIDE),
     ),
     "dome 2.2, light sandwich, dish of 2": (
         lambda: Radome.dome(LIGHT, 2.2, 0.14),
-        2.0,
+        SMALL,
         0.4,
         turned((0, 10, 20), (0.0,)),
     ),
-    "flat, one sheet": (lambda: _panel(ONE), 3.0, 0.0, turned((0, 15, 30, 45))),
-    "flat, sandwich": (lambda: _panel(TWO), 3.0, 0.0, turned((0, 15, 30, 45))),
+    "flat, one sheet": (lambda: _panel(ONE), DISH, 0.0, turned((0, 15, 30, 45))),
+    "flat, sandwich": (lambda: _panel(TWO), DISH, 0.0, turned((0, 15, 30, 45))),
 }
 
 
 def against_sheets(name: str) -> Errors:
-    """The wall model against the moment method, for a dish with a 10 dB taper."""
-    make, diameter, arm, beams = SHEETS[name]
+    """The wall model against the moment method."""
+    make, antenna, arm, beams = SHEETS[name]
     radome = make()
     where = [tuple(np.radians(b)) for b in beams]
-    a = aperture_antenna(Aperture.circular(diameter, edge_taper_db=10), F, where, arm)
-    return errors(a, by_sheets(a, radome), cover_fixed(a, radome), diameter, beams)
+    a = aperture_antenna(antenna, F, where, arm)
+    return errors(a, by_sheets(a, radome), cover_fixed(a, radome), beams)
 
 
 class BehindEndlessWall:
@@ -192,7 +212,7 @@ def against_endless_wall(polarization_deg: float, angles=(0, 15, 30, 45)) -> Err
     a = aperture_antenna(dish, F, [tuple(np.radians(b)) for b in beams])
     height = 0.6 + 1.5 * np.sin(np.radians(45)) + stack.thickness / 2
     wall = Radome.flat(stack, 2 * (height + 12.0), 24.0, height, 0.2)
-    return errors(a, BehindEndlessWall(a, stack), cover_fixed(a, wall), 3.0, beams)
+    return errors(a, BehindEndlessWall(a, stack), cover_fixed(a, wall), beams)
 
 
 def tip_rise(radius: float, length: float, thickness: float) -> float:

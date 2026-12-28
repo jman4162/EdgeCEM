@@ -228,6 +228,16 @@ def test_a_near_field_is_checked_and_converted(capsys, problem, tmp_path):
     assert plan["chosen"]["solvers"]["antenna"] == "imported near field"
 
 
+def test_converting_a_near_field_does_not_replace_a_file_unasked(capsys, tmp_path):
+    source = write_dish(tmp_path / "dish.csv")
+    before = source.read_bytes()
+    code, reply, _ = run(capsys, "nearfield", source, "--out", source)
+    assert code == 2
+    assert "exists" in json.dumps(reply)
+    assert source.read_bytes() == before
+    assert run(capsys, "nearfield", source, "--out", source, "--replace")[0] == 0
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [

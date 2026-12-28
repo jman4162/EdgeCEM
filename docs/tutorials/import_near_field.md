@@ -20,7 +20,7 @@ Export the near field on a box or a sphere. HFSS writes a `.and` file that names
 edgecem nearfield antenna.and --out antenna.csv
 ```
 
-The reader follows the [published format](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v252/en/Subsystems/HFSS/Content/HFSS/ANSYSNearFieldDescriptionFileFormatSpecification.htm).
+The command does not replace a file unless you add `--replace`. The reader follows the [published format](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v252/en/Subsystems/HFSS/Content/HFSS/ANSYSNearFieldDescriptionFileFormatSpecification.htm).
 It has been tested with files written from that text, and not with a file that HFSS itself wrote. Compare
 the radiated power it reports with what HFSS says.
 
@@ -81,6 +81,10 @@ except ValueError as error:
 
 One mistake it cannot find is a common factor on both fields, such as RMS values in place of peak values. Compare
 `radiated_power_w` with what your antenna should radiate. Loss and pointing under the radome do not depend on it.
+
+`widest_beamwidth_deg` and `beam_points_off_z_deg` describe the beam. Behind a radome the planner takes beams up to 33
+degrees wide at half power, because the wall model was not compared with anything for wider ones. The beam must point
+along z.
 
 ## Cover it
 

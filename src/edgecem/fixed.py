@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 from edgecem.apertures import DIFFERENCE_X, DIFFERENCE_Y, SPACING, SUM, Aperture, groups_of
 from edgecem.array import ArrayBehaviour, FiniteArray
 from edgecem.constants import wavelength, wavenumber
-from edgecem.mesh import Mesh, merge
+from edgecem.mesh import Mesh
 from edgecem.radome import (
     WALL_APPROXIMATIONS,
     Radome,
@@ -50,6 +50,48 @@ class Beam:
     phi: float
     ports: slice
     turn: FloatArray  # rotation from the antenna's own axes, shape (3, 3)
+
+
+@dataclass(frozen=True)
+class Placement:
+    """Where a gimbal puts an antenna, without the currents that radiate."""
+
+    array: FiniteArray  # the outline at every position, tagged by position, and phase centres
+    beams: tuple[Beam, ...]
+
+    def outline(self, i: int) -> Mesh:
+        """The antenna at one position."""
+        return _part_of(self.array.mesh, i)
+
+
+def place_on_gimbal(
+    outline: Mesh, pointing: Sequence[tuple[float, float]], ports: int, arm: float = 0.0
+) -> Placement:
+    """Turn the outline of an antenna; see :meth:`FixedAntenna.on_gimbal`."""
+    unique: list[tuple[float, float]] = []
+    for theta, phi in pointing:
+        if not any(_apart(theta, phi, *u) < 1e-9 for u in unique):
+            unique.append((theta, phi))
+    beams = tuple(
+        Beam(theta, phi, slice(i * ports, (i + 1) * ports), _turn(theta, phi))
+        for i, (theta, phi) in enumerate(unique)
+    )
+    # side by side and not merged: two positions of one outline may lie on each other
+    n, count, forward = outline.n_vertices, len(beams), np.array([0.0, 0.0, arm])
+    mesh = Mesh(
+        np.concatenate([(outline.vertices + forward) @ b.turn.T for b in beams]),
+        np.concatenate([outline.triangles + i * n for i in range(count)]),
+        np.repeat(np.arange(count), outline.n_triangles),
+        tuple(f"beam {i}" for i in range(count)),
+    )
+    centres = np.repeat([b.turn @ forward for b in beams], ports, axis=0)
+    return Placement(FiniteArray(mesh, centres), beams)
+
+
+def _part_of(mesh: Mesh, i: int) -> Mesh:
+    """The triangles with one tag as a mesh of their own."""
+    kept, corner = np.unique(mesh.triangles[mesh.tags == i], return_inverse=True)
+    return Mesh(mesh.vertices[kept], corner.reshape(-1, 3), regions=(mesh.regions[i],))
 
 
 @dataclass(frozen=True)
@@ -95,48 +137,24 @@ class FixedAntenna(ArrayBehaviour):
         ``grain`` is the distance between neighbouring sources, which sets how close to the
         antenna its field can be trusted.
         """
-        beams: list[Beam] = []
-        own: PointSources | None = None
-        meshes = []
-        ports = source.n_cases
-        unique: list[tuple[float, float]] = []
-        for theta, phi in pointing:
-            if not any(_apart(theta, phi, *u) < 1e-9 for u in unique):
-                unique.append((theta, phi))
-        total = ports * len(unique)
-        for i, (theta, phi) in enumerate(unique):
-            turn = _turn(theta, phi)
-            place = np.array([0.0, 0.0, arm])
-            own_ports = slice(i * ports, (i + 1) * ports)
-
-            def placed(
-                v: ComplexArray, turn: FloatArray = turn, at: slice = own_ports
-            ) -> ComplexArray:
-                out = np.zeros((*v.shape[:2], total), dtype=complex)
-                out[:, :, at] = np.einsum("ab,ibc->iac", turn, v)
-                return out
-
-            here = PointSources(
-                np.ascontiguousarray((source.points + place) @ turn.T),
-                placed(source.jdl),
-                placed(source.mdl)
-                if source.has_magnetic
-                else source.mdl[:, :, :1].repeat(total, 2),
-            )
-            own = here if own is None else own + here
-            moved = replace(
-                outline, vertices=(outline.vertices + place) @ turn.T, regions=(f"beam {i}",)
-            )
-            meshes.append(replace(moved, tags=np.zeros_like(outline.tags)))
-            beams.append(Beam(theta, phi, own_ports, turn))
-        assert own is not None
-        centres = np.repeat([[*(b.turn @ [0.0, 0.0, arm])] for b in beams], ports, axis=0)
+        place = place_on_gimbal(outline, pointing, source.n_cases, arm)
+        n, total = len(source.points), source.n_cases * len(place.beams)
+        forward = np.array([0.0, 0.0, arm])
+        points = np.empty((n * len(place.beams), 3))
+        j = np.zeros((len(points), 3, total), dtype=complex)
+        m = np.zeros_like(j) if source.has_magnetic else np.zeros((0, 3, total), dtype=complex)
+        for i, b in enumerate(place.beams):
+            at = slice(i * n, (i + 1) * n)
+            points[at] = (source.points + forward) @ b.turn.T
+            j[at, :, b.ports] = np.einsum("ab,ibc->iac", b.turn, source.jdl)
+            if source.has_magnetic:
+                m[at, :, b.ports] = np.einsum("ab,ibc->iac", b.turn, source.mdl)
         size = float(np.ptp(outline.vertices, axis=0).max())
         return cls(
-            FiniteArray(merge(*meshes), centres),
-            own,
+            place.array,
+            PointSources(points, j, m),
             frequency,
-            tuple(beams),
+            place.beams,
             combine,
             report,
             size,
@@ -192,11 +210,7 @@ class FixedAntenna(ArrayBehaviour):
         """The antenna at a single gimbal position, with its sum beam as the only port."""
         b = self.beam(theta, phi)
         w = self.steering_weights(theta, phi)
-        i = self.beams.index(b)
-        mesh = self.array.mesh
-        used = mesh.triangles[mesh.tags == i]
-        kept, corner = np.unique(used, return_inverse=True)
-        outline = Mesh(mesh.vertices[kept], corner.reshape(-1, 3), regions=(mesh.regions[i],))
+        outline = _part_of(self.array.mesh, self.beams.index(b))
         own = self.own.combine(w)
         on = np.any(own.jdl != 0, axis=(1, 2))
         if own.has_magnetic:
@@ -307,12 +321,15 @@ def cover_fixed(
     wall = SmoothWall(pts, flat, radome.metal)
     shape = (len(pts), 3, antenna.own.n_cases)
     e_own, h_own, j, m, back_e, back_h = (np.zeros(shape, dtype=complex) for _ in range(6))
-    for part, cases in _parts(antenna, GROUP * lam):
+    met = np.zeros((len(antenna.beams), 2))  # power that meets the wall, and that at grazing
+    for beam, part, cases in _parts(antenna, GROUP * lam):
+        before = wall.met
         e, h = part.fields(k, pts)
         rays = pts - part.points.mean(axis=0)
         distance = np.linalg.norm(rays, axis=1)
         rays = np.repeat((rays / distance[:, None])[:, :, None], e.shape[2], 2)
         (j1, m1), back = wall.respond_to(e, h, rays, distance)
+        met[beam] += np.subtract(wall.met, before)
         for total, more in (
             (e_own, e),
             (h_own, h),
@@ -323,11 +340,13 @@ def cover_fixed(
         ):
             total[:, :, cases] += more
     first = ((j, m), (back_e, back_h))
-    (j, m), history = _settle(wall, pts, first, None, None, tolerance, max_iterations)
+    each = [b.ports for b in antenna.beams]
+    (j, m), history = _settle(wall, pts, first, None, None, tolerance, max_iterations, each)
     if history[-1] >= tolerance:
         notes.append(_unsettled(max_iterations, history[-1]))
         warnings.warn(notes[-1], AccuracyWarning, stacklevel=2)
-    notes += _grazing_note(wall.grazing_fraction)
+    grazing = max((float(steep / all_) for all_, steep in met if all_ > 0), default=0.0)
+    notes += _grazing_note(grazing)
     on_wall = PointSources(pts, j, m)
     s = antenna._received(e_own, h_own, on_wall)
     base = antenna.report
@@ -342,7 +361,7 @@ def cover_fixed(
             "radome_points": len(pts),
             "radome_passes": len(history),
             "radome_last_change": history[-1],
-            "radome_grazing_fraction": wall.grazing_fraction,
+            "radome_grazing_fraction": grazing,
             "radome_s_change": float(np.abs(s).max()),
             "radome_s_asymmetry": float(np.abs(s - s.T).max()),
         },
@@ -352,14 +371,14 @@ def cover_fixed(
     )
 
 
-def _parts(antenna: FixedAntenna, size: float) -> list[tuple[PointSources, NDArray[np.int64]]]:
-    """Groups of neighbouring sources, each with the excitations that drive it.
+def _parts(antenna: FixedAntenna, size: float) -> list[tuple[int, PointSources, NDArray[np.int64]]]:
+    """Groups of neighbouring sources, each with its gimbal position and the excitations driving it.
 
-    Every gimbal position is divided on its own and along the axes of the antenna. The answer for
-    one beam then does not depend on which others are solved with it.
+    Every position is divided on its own and along the axes of the antenna. The answer for one beam
+    then does not depend on which others are solved with it.
     """
     own, out = antenna.own, []
-    for b in antenna.beams:
+    for i, b in enumerate(antenna.beams):
         j = own.jdl[:, :, b.ports]
         m = own.mdl[:, :, b.ports] if own.has_magnetic else np.zeros_like(j)
         on = np.flatnonzero(np.any(j != 0, axis=(1, 2)) | np.any(m != 0, axis=(1, 2)))
@@ -371,7 +390,7 @@ def _parts(antenna: FixedAntenna, size: float) -> list[tuple[PointSources, NDArr
             )
             pick = [np.ascontiguousarray(v[at][:, :, driven]) for v in (j, m)]
             part = PointSources(np.ascontiguousarray(own.points[at]), *pick)
-            out.append((part, driven + b.ports.start))
+            out.append((i, part, driven + b.ports.start))
     return out
 
 

@@ -14,9 +14,9 @@ from edgecem.radome import Radome, cover, cover_thin
 from edgecem.results import AccuracyWarning
 
 STATED = {"ogive": WALL_OGIVE, "dome": WALL_DOME, "flat": WALL_FLAT}
-# as the texts of the methods say: loss and main beam in dB, null in degrees for a dish of 3 and of 2
+# as the texts of the methods say: loss and main beam in dB, null in degrees for antennas of 3 and of 2
 FOUND = {
-    "ogive": (0.28, 0.21, 0.1, 0.35),
+    "ogive": (0.28, 0.21, 0.13, 0.35),
     "dome": (0.03, 0.03, 0.05, 0.05),
     "flat": (0.09, 0.08, 0.2, None),
 }

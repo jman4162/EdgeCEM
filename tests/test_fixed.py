@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy.special import jv
 
 from dish_walls import beam_error
 from edgecem.apertures import SUM, Aperture
@@ -31,6 +32,21 @@ def test_directivity_of_a_tapered_dish(taper, share):
     f = np.array(source.far_field(K, [0.0], [0.0]))
     gain = 4 * np.pi * np.sum(np.abs(f) ** 2) / ETA0  # half a watt radiated
     assert gain / (np.pi * 12) ** 2 == pytest.approx(share, rel=0.015)
+
+
+@pytest.mark.parametrize("taper", [0, 10, 20])
+@pytest.mark.parametrize("size", [2.0, 3.0])
+def test_directivity_of_a_small_dish(size, taper):
+    """Integrated from the pattern of Huygens currents on a disc, with Bessel functions."""
+    low = 10 ** (-taper / 20)
+    t = np.linspace(1e-6, np.pi, 20001)
+    u = np.pi * size * np.sin(t)
+    f = low * 2 * jv(1, u) / u + (1 - low) * 4 * jv(2, u) / u**2
+    power = np.trapezoid((f * (1 + np.cos(t)) / 2) ** 2 * np.sin(t), t) * 2 * np.pi
+    want = 4 * np.pi * ((1 + low) / 2) ** 2 / power
+    source = Aperture.circular(size, edge_taper_db=taper).sources(F).combine(SUM)
+    got = 4 * np.pi * np.sum(np.abs(source.far_field(K, [0.0], [0.0])) ** 2) / ETA0
+    assert abs(10 * np.log10(got / want)) < 0.01
 
 
 def test_a_rectangle_radiates_a_sinc():
@@ -122,3 +138,25 @@ def test_a_beam_does_not_depend_on_the_others_in_the_scan():
         at = [theta - 0.1, theta, theta + 0.3], [phi] * 3
         a, b = (x.embedded_field(*at) @ x.steering_weights(theta, phi) for x in (together, alone))
         np.testing.assert_allclose(a, b, rtol=0, atol=1e-3 * np.abs(b).max())
+
+
+def test_checks_see_the_worst_gimbal_position_and_not_the_average():
+    """A position that grazes the wall must not hide among others that do not."""
+    wall = Radome.flat(HALF_WAVE, 16.0, 6.0, 2.0, 0.2)
+    where = [(np.radians(t), 0.0) for t in (0, 5, 65)]
+    alone = [cover_fixed(aperture_antenna(DISH, F, [x]), wall).report.details for x in where]
+    together = cover_fixed(aperture_antenna(DISH, F, where), wall).report.details
+    key = "radome_grazing_fraction"
+    worst = max(d[key] for d in alone)
+    assert worst > 3 * alone[0][key]
+    assert together[key] == pytest.approx(worst, rel=1e-9)
+    assert together["radome_last_change"] < 1e-3
+
+
+def test_one_thread_gives_the_same_field():
+    source = DISH.sources(F).combine([0.5, 0.5j, 0.5, -0.5])
+    k, at = wavenumber(F), np.array([[0.3, 0.2, 1.0], [2.0, -1.0, 0.5]])
+    for a, b in zip(source.fields(k, at), source.fields(k, at, alone=True), strict=True):
+        np.testing.assert_allclose(a, b, rtol=1e-13)
+    a, b = source.radiated_power(k), source.radiated_power(k, alone=True)
+    np.testing.assert_allclose(a, b, rtol=1e-13)

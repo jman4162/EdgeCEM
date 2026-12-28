@@ -112,7 +112,7 @@ def _near_field(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     from edgecem.tools import near_field
 
     try:
-        reply = near_field(args.source, args.out)
+        reply = near_field(args.source, args.out, args.replace)
     except (ValueError, OSError) as error:
         raise _InputError(str(error)) from error
     for text in reply.get("warnings", ()):
@@ -316,6 +316,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "--out", type=Path, help="write it here as the .csv that near_field.path takes"
     )
+    sub.add_argument("--replace", action="store_true", help="let --out replace a file")
     sub = command("render", _render, "draw a run folder as a PNG that carries its label")
     sub.add_argument("folder", type=Path, help="folder written by 'edgecem run'")
     sub.add_argument(
