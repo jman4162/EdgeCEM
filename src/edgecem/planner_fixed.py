@@ -215,8 +215,9 @@ def objections(p: Problem, f: dict[str, Any]) -> list[str]:
         return out
     long, short = f["longest_wavelength_m"], f["shortest_wavelength_m"]
     if f["radome_gap_wavelengths"] < _GAP:
+        whom = "the antenna" if p.near_field is None else "the surface with the imported field"
         out.append(
-            f"the radome comes within {f['radome_gap_wavelengths']} wavelengths of the antenna at "
+            f"the radome comes within {f['radome_gap_wavelengths']} wavelengths of {whom} at "
             f"some gimbal position; the wall model was checked down to {_GAP}. A larger radome, "
             "another offset_z_m or a shorter arm_m would open the gap"
         )

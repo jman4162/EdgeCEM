@@ -909,9 +909,9 @@ def run(
 ) -> Outcome:
     """Execute a plan, check the results, and optionally write them to ``out_dir``.
 
-    Files written: ``summary.json``, the S-parameters of an array as Touchstone, one far-field cut table per
-    frequency for the first scan angle, and ``view.json`` with the arrays that pictures need
-    (see :mod:`edgecem.bundle`). ``fields`` adds near fields to those, which takes longer.
+    Files written: ``summary.json``, the S-parameters of an array as Touchstone, one far-field cut
+    table per frequency for the first scan angle, and ``view.json`` with the arrays that pictures
+    need (see :mod:`edgecem.bundle`). ``fields`` adds near fields to those, which takes longer.
     """
     work = work if isinstance(work, Plan) else plan(work)
     if work.choice is None:
