@@ -73,13 +73,18 @@ antenna they differ at second order, with opposite signs, and the library uses h
 comparisons, not a result derived from Maxwell's equations. The versions were developed against Meep on solid walls, and
 then they and their average were compared on three exact shells and an ogive made of one sheet:
 
-| Main-beam error, dB RMS | One version | The other | Average |
+| Error in dB | From E | From H | Average |
 |---|---|---|---|
-| Shells: thin, half-wave, sandwich | 0.03, 0.02, 0.02 | 0.01, 0.06, 0.02 | 0.02, 0.04, 0.02 |
-| Ogive of one sheet, worst of three beams | 0.15 | 0.12 | 0.04 |
+| Thin shell, main beam RMS | 0.01 | 0.02 | 0.01 |
+| Half-wave shell, main beam RMS | 0.06 | 0.05 | 0.03 |
+| Sandwich shell, main beam RMS | 0.02 | 0.02 | 0.01 |
+| Ogive of one sheet, main beam RMS, worst of nine beams | 0.08 | 0.13 | 0.07 |
+| Ogive of one sheet, loss, worst of nine beams | 0.04 | 0.13 | 0.08 |
 
-The average is not the best for every shell, but it is by far the best on the ogive. Sandwich walls on ogives and domes,
-flat walls, gimbal angles to 60 degrees and the smaller dish were compared only after that choice.
+The average has the smallest error for the half-wave and sandwich shells. On the ogive it is barely ahead of the version
+from E in the main beam, and behind it in loss. The differences are small against the 0.3 dB that the planner states for
+ogives. Sandwich walls on ogives and domes, flat walls, gimbal angles to 60 degrees and the smaller dish were compared
+only after the choice.
 
 The phase $\psi$ is taken as $-k$ times the distance to a group of sources, so the antenna is divided into groups one
 wavelength across and the wall answers each of them. Derivatives along the wall come from a plane fitted to the 12

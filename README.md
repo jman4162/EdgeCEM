@@ -289,7 +289,7 @@ edgecem-apab mcp serve       # both tool sets from one server
 | Same, radius 1.5 to 1.85 | Same | 0.57 to 0.75 dB RMS at worst |
 | Array under thin domes, insertion loss | Wall inside the moment-method matrix | 0.1 dB |
 | Array under ogives, single wall or sandwich, insertion loss | Same | 0.1 to 0.5 dB |
-| Dish in spherical shells, main beam | Exact series | 0.04 dB RMS at worst, target was 0.3 |
+| Dish in spherical shells, main beam | Exact series | 0.03 dB RMS at worst, target was 0.3 |
 | Dish under ogives with solid walls, insertion loss | Meep | 0.11 dB at worst, target was 0.5 |
 | Dishes and a rectangular panel under ogives with sheet or sandwich walls, insertion loss | Wall solved by the moment method | 0.28 dB at worst |
 | Same, shift of the tracking null | Same | 0.13 degrees at worst for antennas 3 wavelengths wide, 0.35 for a dish of 2 |

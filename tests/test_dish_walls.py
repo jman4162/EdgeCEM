@@ -1,17 +1,22 @@
 """The errors that the planner states for walls in front of dishes, against other methods."""
 
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 import dish_walls
+import test_fixed
+from edgecem import walls
 from edgecem.array import FiniteArray
 from edgecem.constants import C0
+from edgecem.fixed import cover_fixed
 from edgecem.planner_fixed import NULL_ERROR, WALL_DOME, WALL_FLAT, WALL_OGIVE
 from edgecem.primitives import strip_dipole
 from edgecem.radome import Radome, cover, cover_thin
 from edgecem.results import AccuracyWarning
+from exact_shell import in_shell
 
 STATED = {"ogive": WALL_OGIVE, "dome": WALL_DOME, "flat": WALL_FLAT}
 # as the texts of the methods say: loss and main beam in dB, null in degrees for antennas of 3 and of 2
@@ -84,6 +89,33 @@ def test_solid_walls_against_meep(name, loss, beam):
     assert got.meep_change_db < 0.05  # between its two grids
     assert got.loss_db < loss
     assert got.beam_db < beam
+
+
+@pytest.mark.slow
+@pytest.mark.filterwarnings("ignore:coarse mesh")  # the longest edge is 0.21, not 0.2
+def test_the_table_that_compares_the_versions_of_the_wall(monkeypatch):
+    """Of the page with the equations: built on E, on H, and the average that the library uses."""
+    page = (Path(__file__).parent.parent / "docs" / "methods.md").read_text()
+    table = page.split("| Error in dB | From E |")[1].split("\n\n")[0]
+    said = [[float(x) for x in re.findall(r"\| (\d\.\d+)", row)] for row in table.splitlines()[2:]]
+
+    shells = []
+    for wall in (test_fixed.SKIN, test_fixed.HALF_WAVE, test_fixed.SANDWICH):
+        a = dish_walls.aperture_antenna(test_fixed.DISH, C0, [(np.radians(30), 0.0)], arm=1.0)
+        shells.append((a, in_shell(a, wall, 3.0), Radome.dome(wall, 3.0, 0.2, np.pi)))
+    make, antenna, arm, beams = dish_walls.SHEETS["ogive 2.4 by 5, one sheet"]
+    nose = make()
+    a = dish_walls.aperture_antenna(antenna, C0, [tuple(np.radians(b)) for b in beams], arm)
+    solved = dish_walls.by_sheets(a, nose)
+
+    got = []
+    for share in (1.0, 0.0, 0.5):
+        monkeypatch.setattr(walls, "FROM_E", share)
+        ogive = dish_walls.errors(a, solved, cover_fixed(a, nose), beams)
+        beam = [dish_walls.beam_error(x, exact, cover_fixed(x, r), 30) for x, exact, r in shells]
+        got.append([*beam, ogive.beam_db, ogive.loss_db])
+    print(np.transpose(got))
+    np.testing.assert_allclose(np.transpose(got), said, atol=0.0055)
 
 
 def test_all_meep_cases_are_tested():

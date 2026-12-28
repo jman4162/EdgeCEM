@@ -30,6 +30,7 @@ from edgecem.results import ComplexArray, FloatArray
 _NEAR = 12  # neighbours from which a derivative along the surface is fitted
 _MOST = 0.5  # largest first-order term, as a share of the arriving field
 _STEPS = 4001  # of the sine of the angle, in the tables of the flat wall
+FROM_E = 0.5  # share of the wall's answer worked out from E; the rest comes from H
 _Pair = tuple[ComplexArray, ComplexArray]
 
 
@@ -164,14 +165,15 @@ class SmoothWall(_Wall):
         from_e, from_h = Arriving(e, 1.0, self._slopes), Arriving(h, 1.0, self._slopes)
 
         def currents(j: str, m: str, sign: float) -> _Pair:
-            """Half from each field; ``m`` changes ``sign`` for the reflected wave alone."""
-            electric = np.cross(out, act(f"{j}_tm", f"{j}_te", from_h), axis=1)
-            electric = electric - act(f"{j}_e_te", f"{j}_e_tm", from_e, 1 / ETA0)
-            magnetic = -np.cross(out, act(f"{m}_te", f"{m}_tm", from_e), axis=1)
-            magnetic = magnetic - act(f"{m}_h_tm", f"{m}_h_te", from_h, ETA0)
+            """Part from each field; ``m`` changes ``sign`` for the reflected wave alone."""
+            by_e, by_h = FROM_E, 1 - FROM_E
+            electric = by_h * np.cross(out, act(f"{j}_tm", f"{j}_te", from_h), axis=1)
+            electric = electric - by_e * act(f"{j}_e_te", f"{j}_e_tm", from_e, 1 / ETA0)
+            magnetic = -by_e * np.cross(out, act(f"{m}_te", f"{m}_tm", from_e), axis=1)
+            magnetic = magnetic - by_h * act(f"{m}_h_tm", f"{m}_h_te", from_h, ETA0)
             return (
-                np.ascontiguousarray(area * electric / 2),
-                np.ascontiguousarray(sign * area * magnetic / 2),
+                np.ascontiguousarray(area * electric),
+                np.ascontiguousarray(sign * area * magnetic),
             )
 
         whole, back = currents("j", "m", 1.0), currents("r", "r", -1.0)

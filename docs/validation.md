@@ -86,6 +86,38 @@ Level V2 for spherical shells, V1 for other shapes (exact shell series, full-wav
 | Same 2x2 array under a sandwich dome of radius 1.7 | Both skins as sheets inside the moment-method matrix | published | insertion loss within 0.13 of up to 0.13 dB; boresight error within 1.3 of up to 2.3 degrees; S within 0.0116 of a 0.0381 change |  |
 | 3x3 array under a sandwich dome of radius 2.2 | Both skins as sheets inside the moment-method matrix | published | insertion loss within 0.08 of up to 0.15 dB; boresight error within 1.0 of up to 0.2 degrees; S within 0.0080 of a 0.0460 change |  |
 
+## Dishes and imported antennas behind radomes
+
+Level V2 for spherical shells and an endless flat wall, V3 for solid walls (exact series, Meep, EdgeCEM's own moment method for walls made of sheets).
+
+| Check | Reference | Target | Measured | |
+|---|---|---|---|---|
+| Directivity of dishes 12 across with 0, 10 and 20 dB of edge taper | Closed form for large dishes | none set | 0.054 dB at worst |  |
+| Dish 3 across, imported from its field on a box and on a sphere, peak gain | The dish itself | none set | 0.002 dB at worst |  |
+| Dish 3 across, off centre and turned by 30 degrees, in closed shells of radius 3: thin, half-wave and sandwich | Exact series | < 0.3 dB RMS | main beam 0.029 dB RMS, null 0.005 degrees, at worst | met |
+| Dish 3 across in a solid wall, sphere, half-wave, straight ahead | Meep | < 0.5 dB loss | loss 0.03 dB, main beam 0.04 dB RMS; Meep's loss is 0.01 dB and changed by 0.03 on a grid twice as fine | met |
+| Dish 3 across in a solid wall, sphere, quarter-wave, straight ahead | Meep | < 0.5 dB loss | loss 0.03 dB, main beam 0.09 dB RMS; Meep's loss is 1.13 dB and changed by 0.00 on a grid twice as fine | met |
+| Dish 3 across in a solid wall, ogive 2.5 by 5, half-wave, straight ahead | Meep | < 0.5 dB loss | loss 0.10 dB, main beam 0.17 dB RMS; Meep's loss is 0.26 dB and changed by 0.03 on a grid twice as fine | met |
+| Dish 3 across in a solid wall, ogive 2.5 by 5, half-wave at the slant, straight ahead | Meep | < 0.5 dB loss | loss 0.01 dB, main beam 0.19 dB RMS; Meep's loss is 0.04 dB and changed by 0.02 on a grid twice as fine | met |
+| Dish 3 across in a solid wall, ogive 2.5 by 5, thin, straight ahead | Meep | < 0.5 dB loss | loss 0.11 dB, main beam 0.13 dB RMS; Meep's loss is 0.47 dB and changed by 0.05 on a grid twice as fine | met |
+| Dish 3 across in a solid wall, ogive 2.5 by 3.5, half-wave, straight ahead | Meep | < 0.5 dB loss | loss 0.03 dB, main beam 0.06 dB RMS; Meep's loss is 0.10 dB and changed by 0.00 on a grid twice as fine | met |
+| Dish 3 across, ogive 2.4 by 5, one sheet, 9 beams to 60 degrees | Moment method with the wall as sheets | as stated: < 0.3 dB loss, null < 1.5% of the beamwidth | loss 0.08 of up to 0.47 dB, main beam 0.07 dB RMS, null 0.06 of up to 0.57 degrees, which is 0.3% of the beamwidth | met |
+| Dish 3 across, ogive 2.4 by 5, sandwich, 9 beams to 60 degrees | Moment method with the wall as sheets | as stated: < 0.3 dB loss, null < 1.5% of the beamwidth | loss 0.14 of up to 0.55 dB, main beam 0.11 dB RMS, null 0.10 of up to 0.93 degrees, which is 0.4% of the beamwidth | met |
+| Dish 3 across, ogive 2.4 by 5, light sandwich, 9 beams to 60 degrees | Moment method with the wall as sheets | as stated: < 0.3 dB loss, null < 1.5% of the beamwidth | loss 0.02 of up to 0.13 dB, main beam 0.03 dB RMS, null 0.07 of up to 0.57 degrees, which is 0.3% of the beamwidth | met |
+| Dish 2 across, ogive 2 by 5, sandwich, 9 beams to 60 degrees | Moment method with the wall as sheets | as stated: < 0.3 dB loss, null < 1.5% of the beamwidth | loss 0.21 of up to 0.85 dB, main beam 0.17 dB RMS, null 0.35 of up to 1.48 degrees, which is 1.1% of the beamwidth | met |
+| Dish 3 across, ogive 2 by 4, sandwich, 3 beams to 20 degrees | Moment method with the wall as sheets | as stated: < 0.3 dB loss, null < 1.5% of the beamwidth | loss 0.25 of up to 0.73 dB, main beam 0.20 dB RMS, null 0.04 of up to 1.01 degrees, which is 0.2% of the beamwidth | met |
+| Dish 2 across, ogive 1.8 by 4.5, sandwich, 3 beams to 20 degrees | Moment method with the wall as sheets | as stated: < 0.3 dB loss, null < 1.5% of the beamwidth | loss 0.28 of up to 1.12 dB, main beam 0.21 dB RMS, null 0.09 of up to 1.73 degrees, which is 0.3% of the beamwidth | met |
+| Dish 3 across without taper, ogive 2.4 by 5, sandwich, 9 beams to 60 degrees | Moment method with the wall as sheets | as stated: < 0.3 dB loss, null < 1.5% of the beamwidth | loss 0.15 of up to 0.61 dB, main beam 0.13 dB RMS, null 0.12 of up to 0.91 degrees, which is 0.6% of the beamwidth | met |
+| Panel 3 by 2 without taper, ogive 2.4 by 5, sandwich, 9 beams to 60 degrees | Moment method with the wall as sheets | as stated: < 0.3 dB loss, null < 1.5% of the beamwidth | loss 0.13 of up to 0.75 dB, main beam 0.12 dB RMS, null 0.12 of up to 0.95 degrees, which is 0.5% of the beamwidth | met |
+| Dish 3 across, dome 2.4, sandwich, 9 beams to 60 degrees | Moment method with the wall as sheets | as stated: < 0.1 dB loss, null < 0.5% of the beamwidth | loss 0.03 of up to 0.08 dB, main beam 0.03 dB RMS, null 0.03 of up to 0.03 degrees, which is 0.2% of the beamwidth | met |
+| Dish 2 across, dome 2.2, light sandwich, 3 beams to 20 degrees | Moment method with the wall as sheets | as stated: < 0.1 dB loss, null < 0.5% of the beamwidth | loss 0.01 of up to 0.01 dB, main beam 0.02 dB RMS, null 0.05 of up to 0.03 degrees, which is 0.1% of the beamwidth | met |
+| Dish 3 across, flat, one sheet, 7 beams to 45 degrees | Moment method with the wall as sheets | as stated: < 0.3 dB loss, null < 1.0% of the beamwidth | loss 0.05 of up to 0.47 dB, main beam 0.04 dB RMS, null 0.03 of up to 0.15 degrees, which is 0.2% of the beamwidth | met |
+| Dish 3 across, flat, sandwich, 7 beams to 45 degrees | Moment method with the wall as sheets | as stated: < 0.3 dB loss, null < 1.0% of the beamwidth | loss 0.08 of up to 0.11 dB, main beam 0.07 dB RMS, null 0.13 of up to 0.38 degrees, which is 0.6% of the beamwidth | met |
+| Dish 3 across, endless half-wave flat wall, both polarizations, gimbal at 0, 15, 30 degrees | Exact: far field times transmission | as stated: < 0.3 dB loss | loss 0.09 dB, null 0.07 degrees, at worst | met |
+| Dish 3 across, endless half-wave flat wall, both polarizations, gimbal at 45 degrees | Exact: far field times transmission | as stated: < 0.3 dB loss | loss 0.16 dB, null 0.19 degrees, at worst | met |
+| Published ogive at 7 GHz, permittivity 7, metal tip, gimbal to 30 degrees in both planes: insertion loss | CST, read from the paper's curves | < 0.4 dB | 0.56 dB at worst from the slot array, 0.50 from the paper's own aperture | **missed** |
+| Published ogive at 7 GHz, permittivity 7, metal tip, gimbal to 30 degrees in both planes: size of the null's shift | CST, read from the paper's curves | < 0.2 degrees | 0.84 degrees at worst from the slot array, 0.76 from the paper's own aperture | **missed** |
+
 ## Installed antennas by physical optics
 
 Level V2 for a plate, V1 otherwise (closed form, EdgeCEM's own moment method).
@@ -117,6 +149,16 @@ Level V1 (mesh refinement, full-wave thin sheet).
 
 ## Missed targets and weak spots
 
+- **Walls in front of dishes: how the model was chosen.** The first-order term can be built on the
+  electric or on the magnetic field, and the average of both was chosen from comparisons with Meep, the
+  shells and an ogive of one sheet ([methods](methods.md)). Those rows are therefore not independent
+  of the model. The sandwich and flat walls, the wide gimbal angles and the smaller dish were compared
+  after the choice.
+- **Targets marked "as stated".** They are what the planner promises, and it promises what these
+  comparisons showed. Meeting them guards against later changes and is not evidence of its own.
+- **Dishes under ogives with a sandwich wall.** These have the largest error, up to 0.28 dB in loss,
+  and it was not traced. It is largest for the smallest radomes.
+
 - **Wide strip dipole against NEC2.** NEC2 models a round wire, so the strip is compared with
   a wire of a quarter of its width in radius. Meshing that round wire instead removes
   more than half of the difference. The rest grows with radius and was not traced; the two codes also
@@ -134,13 +176,25 @@ Level V1 (mesh refinement, full-wave thin sheet).
   used radii 2, 3 and 4 only. Between those radii a shell can cancel the field in one direction,
   and the error in decibels there outweighs all others. The table has a row for that count too.
 
+- **The published ogive.** This is the 7 GHz case of
+  [Cannon and Jordan](https://journals.riverpublishers.com/index.php/ACES/article/view/10097), solved
+  there with CST. It was chosen as a stress test, and the planner refuses it for three reasons: the
+  wall reflects too much, the ogive is too slender and the antenna is too close. The model misses both
+  targets, and pointing by far more than loss. The paper calls 11 in the base radius, but its other
+  dimensions fit only a diameter of 11 in, which is what was solved. Its antenna is an array of slots;
+  ours is an evenly lit disc with the same first null. The paper does not define the sign of its angles
+  in both planes, so sizes are compared. The readings are in `tests/data/cannon_jordan_2016.json`.
+
 ## What has not been checked
 
 - No comparison with a measured antenna, radome or surface.
 - The fed Vivaldi port and the Vivaldi array have no independent reference; only the bare
   element's scattering does.
-- Radomes other than spheres were compared with EdgeCEM's own moment method, with walls made of
-  one or two sheets. A thick solid wall on an ogive has no reference.
+- Arrays under radomes other than spheres were compared with EdgeCEM's own moment method, with walls
+  made of one or two sheets. Solid walls on ogives were compared with Meep for dishes, straight
+  ahead only.
+- The scattering of real antenna hardware: a dish or an imported antenna lets returning waves pass.
+- An HFSS near-field file written by HFSS itself. The reader follows the published format.
 - Near fields have no independent reference and no part in the planner's stated error. They are
   hidden within 0.15 wavelengths of any surface, where the field of the discrete currents depends
   on the mesh, and inside radome walls and solid bodies.
