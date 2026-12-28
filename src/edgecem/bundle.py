@@ -137,25 +137,11 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
 
     notes: list[str] = list(_NOTES)
     files = []
-    meshes: dict[str, Any] = {}
-    parts = {
-        "array": geometry.array.mesh,
-        "radome": geometry.radome.mesh if geometry.radome else None,
-        "platform": geometry.platform,
-    }
     with _Blob(folder, "meshes.bin") as blob:
-        meshes = {k: _mesh(blob, m) for k, m in parts.items() if m is not None}
+        meshes = _store(blob, geometry_meshes(geometry))
     files.append(blob.path)
-    if geometry.radome is not None:
-        meshes["radome"]["thickness_m"] = geometry.radome.stack.thickness
-        meshes["radome"]["layers"] = [
-            {"thickness_m": x.thickness, "eps_r": x.eps_r, "loss_tangent": x.loss_tangent}
-            for x in geometry.radome.stack.layers
-        ]
-        if len(beams) > MAX_BEAMS:
-            notes.append(
-                f"No wall maps: {len(beams)} beams were scanned, the limit is {MAX_BEAMS}."
-            )
+    if geometry.radome is not None and len(beams) > MAX_BEAMS:
+        notes.append(f"No wall maps: {len(beams)} beams were scanned, the limit is {MAX_BEAMS}.")
 
     rows = []
     for i, full in enumerate(outcome.results):
@@ -201,7 +187,7 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
     }
     if geometry.radome is not None:
         with _Blob(folder, "wall.bin") as blob:
-            view["wall"] = _wall(blob, geometry.radome.stack, problem.frequencies_hz)
+            view["wall"] = _store(blob, wall_loss(geometry.radome.stack, problem.frequencies_hz))
         files.append(blob.path)
     # last, and in one step, so a reader never finds a description of files that are not there
     path = folder / _NAME
@@ -291,13 +277,38 @@ def _array(entry: dict[str, Any], folder: Path) -> NDArray[Any]:
     return out
 
 
-def _mesh(blob: _Blob, mesh: Mesh) -> dict[str, Any]:
-    return {
-        "vertices": blob.add(mesh.vertices, "<f4"),
-        "triangles": blob.add(mesh.triangles, "<u4"),
-        "tags": blob.add(mesh.tags, "<u4"),
-        "regions": list(mesh.regions),
+def geometry_meshes(geometry: Any) -> dict[str, Any]:
+    """Meshes of a :class:`edgecem.planner.Geometry` as a viewer needs them, in metres."""
+    parts = {
+        "array": geometry.array.mesh if geometry.array else None,
+        "radome": geometry.radome.mesh if geometry.radome else None,
+        "platform": geometry.platform,
     }
+    out: dict[str, Any] = {
+        k: {
+            "vertices": m.vertices.astype("f4"),
+            "triangles": m.triangles.astype("u4"),
+            "tags": m.tags.astype("u4"),
+            "regions": list(m.regions),
+        }
+        for k, m in parts.items()
+        if m is not None
+    }
+    if geometry.radome is not None:
+        stack = geometry.radome.stack
+        out["radome"]["thickness_m"] = stack.thickness
+        out["radome"]["layers"] = [
+            {"thickness_m": x.thickness, "eps_r": x.eps_r, "loss_tangent": x.loss_tangent}
+            for x in stack.layers
+        ]
+    return out
+
+
+def _store(blob: _Blob, node: Any) -> Any:
+    """Copy nested dictionaries with every array moved to the file."""
+    if isinstance(node, dict):
+        return {k: _store(blob, v) for k, v in node.items()}
+    return blob.add(node, f"<{node.dtype.str[1:]}") if isinstance(node, np.ndarray) else node
 
 
 def _patterns(
@@ -385,15 +396,15 @@ def plane_beam(plane: dict[str, Any], frequency: float, theta_deg: float) -> Fie
     ).beam(theta_deg)
 
 
-def _wall(blob: _Blob, stack: LayerStack, frequencies: Sequence[float]) -> dict[str, Any]:
-    """Loss of the flat wall over angle and over a band wider than the one solved."""
+def wall_loss(stack: LayerStack, frequencies: Sequence[float]) -> dict[str, NDArray[Any]]:
+    """Loss of the flat wall over angle and over a band wider than ``frequencies``."""
     angles = np.arange(0, 86, 1.0)
     band = np.linspace(0.6 * min(frequencies), 1.4 * max(frequencies), 101)
     cos = np.cos(np.radians(angles))
     waves = [stack.response(float(f), cos) for f in band]
     return {
-        "incidence_deg": blob.add(angles, "<f8"),
-        "frequency_hz": blob.add(band, "<f8"),
-        "loss_te_db": blob.add(np.stack([-db10(np.abs(w.t_te) ** 2) for w in waves]), "<f4"),
-        "loss_tm_db": blob.add(np.stack([-db10(np.abs(w.t_tm) ** 2) for w in waves]), "<f4"),
+        "incidence_deg": angles,
+        "frequency_hz": band,
+        "loss_te_db": np.stack([-db10(np.abs(w.t_te) ** 2) for w in waves]).astype("f4"),
+        "loss_tm_db": np.stack([-db10(np.abs(w.t_tm) ** 2) for w in waves]).astype("f4"),
     }

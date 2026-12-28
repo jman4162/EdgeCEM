@@ -32,6 +32,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         serve(args.workspace)
         return OK
+    if args.command == "ui":
+        from edgecem.ui.server import serve as serve_app
+
+        try:
+            serve_app(args.workspace, args.port, not args.no_browser)
+        except (ImportError, OSError) as error:
+            _say(f"error: {error}")
+            return BROKEN
+        return OK
     try:
         code, reply = args.act(args)
     except KeyboardInterrupt:
@@ -267,6 +276,12 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("--no-explore", action="store_true", help="leave out Explore mode")
     sub = command("explore", _explore, "write a page of radomes to play with; nothing is solved")
     sub.add_argument("--out", type=Path, default=Path("explore.html"), help="HTML file")
+    sub = command("ui", None, "design, solve and look in a browser, on this computer only")
+    sub.add_argument(
+        "--workspace", type=Path, default=Path(), help="folder for runs (default: here)"
+    )
+    sub.add_argument("--port", type=int, default=0, help="default: any that is free")
+    sub.add_argument("--no-browser", action="store_true", help="only print the address")
     sub = command("mcp", None, "serve these tools to an agent over standard input and output")
     sub.add_argument("--workspace", help="folder the agent may use (default: as edgecem-mcp)")
     return parser

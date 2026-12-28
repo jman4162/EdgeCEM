@@ -8,9 +8,7 @@ inside the workspace.
 from __future__ import annotations
 
 import argparse
-import atexit
 import os
-import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -18,11 +16,12 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from edgecem import planner
 from edgecem.bundle import check_fields
-from edgecem.jobs import JobManager, solver_slot
+from edgecem.jobs import solver_slot
 from edgecem.problem import LayerSpec, Problem
 from edgecem.render import render
 from edgecem.report import write_report
 from edgecem.tools import EXAMPLE, capabilities, wall_response  # noqa: F401 - as in 0.1
+from edgecem.workspace import Runs, Workspace
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -50,7 +49,7 @@ _planner_lock = threading.Lock()  # serialize meshing / CAD imports in edgecem_p
 def create_server(workspace: str | Path) -> FastMCP:
     """Build the server; every file path is resolved inside ``workspace``."""
     _, fast_mcp = _mcp_deps()
-    root = Path(workspace).expanduser().resolve()
+    space = Workspace(workspace)
     server: FastMCP = fast_mcp(
         "edgecem",
         instructions=(
@@ -65,19 +64,7 @@ def create_server(workspace: str | Path) -> FastMCP:
         ),
     )
 
-    def inside(name: str) -> Path:
-        path = (root / name).resolve()
-        if not path.is_relative_to(root):
-            raise ValueError(f"{name!r} is outside the workspace {root}")
-        return path
-
-    def existing(name: str) -> Path:
-        path = inside(name)
-        if not path.is_file():
-            raise ValueError(f"no file {name!r} in the workspace")
-        return path
-
-    register_tools(server, existing, inside)
+    register_tools(server, space.existing, space.inside)
     return server
 
 
@@ -90,32 +77,8 @@ def register_tools(
     ``ValueError`` for anything outside the folder the agent may use.
     """
     _mcp_deps()
-    jobs = JobManager()
-    atexit.register(jobs.close)
-
-    def run_folder(run_id: str) -> Path:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
-            raise ValueError("run_id may hold only letters, digits, - and _, up to 64")
-        return write_path(run_id)
-
-    def finished(run_id: str) -> Path:
-        """Folder of a run whose results belong to its latest problem."""
-        folder = run_folder(run_id)
-        if jobs.busy(folder):
-            raise ValueError(f"run {run_id!r} is still running")
-        if (state := jobs.unfinished(folder)) is not None:
-            raise ValueError(
-                f"the latest run {run_id!r} was {state}, so any results in its folder belong "
-                "to an earlier problem and are not drawn; run it again, or draw another run_id"
-            )
-        return folder
-
-    def localize(problem: Problem) -> Problem:
-        data = problem.to_dict()
-        platform = data.get("platform") or {}
-        if platform.get("path"):
-            platform["path"] = str(read_path(platform["path"]))
-        return Problem.from_dict(data)
+    runs = Runs(read_path, write_path)
+    jobs = runs.jobs
 
     @server.tool()
     async def edgecem_capabilities() -> dict[str, Any]:
@@ -134,7 +97,7 @@ def register_tools(
 
         def work() -> dict[str, Any]:
             with _planner_lock:
-                return planner.plan(localize(problem)).to_dict()
+                return planner.plan(runs.localize(problem)).to_dict()
 
         return await _guard(work)
 
@@ -155,10 +118,10 @@ def register_tools(
         """
 
         def work() -> dict[str, Any]:
-            folder = run_folder(run_id)
+            folder = runs.folder(run_id)
             # one solve at a time: each may use half the machine's memory
             with jobs.hold(run_id, folder), solver_slot():
-                return planner.run(localize(problem), folder).summary
+                return planner.run(runs.localize(problem), folder).summary
 
         return await _guard(work)
 
@@ -185,8 +148,8 @@ def register_tools(
         """
 
         def work() -> dict[str, Any]:
-            folder = run_folder(run_id)
-            local = localize(problem)
+            folder = runs.folder(run_id)
+            local = runs.localize(problem)
             with _planner_lock:
                 plan = planner.plan(local)
             if plan.choice is None:
@@ -242,7 +205,7 @@ def register_tools(
 
         def work() -> dict[str, Any]:
             return render(
-                finished(run_id),
+                runs.finished(run_id),
                 view,
                 theta_deg=theta_deg,
                 phi_deg=phi_deg,
@@ -259,7 +222,7 @@ def register_tools(
         The page is for people: it opens from disk, needs no network, and shows the wave, the
         pattern, the wall, the scan and the evidence. Give the path together with the ``label``.
         """
-        return await _guard(lambda: write_report(finished(run_id)))
+        return await _guard(lambda: write_report(runs.finished(run_id)))
 
     @server.tool()
     async def edgecem_wall_response(

@@ -126,20 +126,25 @@ def write_report(
     }
 
 
-def write_explore(out: str | Path = "explore.html") -> dict[str, Any]:
-    """Write a page with only the radomes solved in advance, to learn from and play with."""
-    path = _html(out)
+def explore_payload() -> dict[str, Any]:
+    """What the viewer needs to show the radomes solved in advance, without a run."""
     gallery = _gallery()
-    data = {
+    return {
         "kind": "edgecem-payload",
         "version": 1,
         "run": None,
         "explore": gallery["explore"],
         "blobs": {"explore": gallery["blob"]},
     }
+
+
+def write_explore(out: str | Path = "explore.html") -> dict[str, Any]:
+    """Write a page with only the radomes solved in advance, to learn from and play with."""
+    path = _html(out)
+    data = explore_payload()
     page = embed(viewer(), data)
     path.write_text(page, encoding="utf-8")
-    designs = gallery["explore"]["designs"]
+    designs = data["explore"]["designs"]
     return {
         "file": str(path),
         "megabytes": round(len(page.encode()) / 1e6, 2),
@@ -159,8 +164,11 @@ def viewer() -> str:
     return page.read_text(encoding="utf-8")
 
 
-def embed(page: str, data: dict[str, Any] | None) -> str:
-    """Place data in the viewer page, together with a policy that allows nothing else to run."""
+def embed(page: str, data: dict[str, Any] | None, connect: bool = False) -> str:
+    """Place data in the viewer page, together with a policy that allows nothing else to run.
+
+    ``connect`` lets the page call the server it came from, for the local app.
+    """
     if len(_SLOT.findall(page)) != 1:
         raise ValueError("the viewer page has no single place for its data")
     scripts = _SCRIPT.findall(page)
@@ -168,7 +176,7 @@ def embed(page: str, data: dict[str, Any] | None) -> str:
         f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'"
         for s in scripts
     )
-    policy = (
+    policy = ("connect-src 'self'; " if connect else "") + (
         f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; "
         "img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'"
     )

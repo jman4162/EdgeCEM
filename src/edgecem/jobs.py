@@ -191,6 +191,11 @@ class JobManager:
                 **job.outcome,
             }
 
+    def all(self) -> list[dict[str, Any]]:
+        """Status of every job this manager started and has not forgotten."""
+        with self._guard:
+            return [self.status(name) for name in self._jobs]
+
     def busy(self, out: Path) -> bool:
         """Whether something that has not ended writes to the folder ``out``."""
         out = out.resolve()
