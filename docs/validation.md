@@ -103,6 +103,18 @@ Level V2 for a plate, V1 otherwise (closed form, EdgeCEM's own moment method).
 | Same, scanned into the bulkhead, which the planner refuses | Full moment method | published | main beam 0.80 dB RMS, 1.48 dB at worst; median 3 dB off more than 120 degrees from up |  |
 | 4x4 array under an A-sandwich dome on the aircraft | Array and aircraft in one matrix, same wall model | published | main beam 0.31 dB RMS, 0.56 dB at worst; median 4 dB off more than 120 degrees from up |  |
 
+## Near fields, where they are shown
+
+Level V1 (mesh refinement, full-wave thin sheet).
+
+| Check | Reference | Target | Measured | |
+|---|---|---|---|---|
+| 3x3 array under a sandwich dome, wall mesh refined from 0.14 to 0.07 | The finer mesh | < 1% | 0.10% | met |
+| 3x3 array under a low-contrast dome, inside and outside | Wall inside the moment-method matrix | < 2% | 0.41%, where the dome itself changes the field by 11% | met |
+| 3x3 array under a dense dome, inside and outside | Wall inside the moment-method matrix | < 2% | 0.73%, where the dome itself changes the field by 22% | met |
+| 3x3 array alone, its own mesh refined from 0.13 to 0.05 | The finer mesh | none set | 2.9% |  |
+| Same array above a cylinder, the cylinder's mesh refined from 0.14 to 0.07 | The finer mesh | none set | 0.1% |  |
+
 ## Missed targets and weak spots
 
 - **Wide strip dipole against NEC2.** NEC2 models a round wire, so the strip is compared with
@@ -129,6 +141,9 @@ Level V2 for a plate, V1 otherwise (closed form, EdgeCEM's own moment method).
   element's scattering does.
 - Radomes other than spheres were compared with EdgeCEM's own moment method, with walls made of
   one or two sheets. A thick solid wall on an ogive has no reference.
+- Near fields have no independent reference and no part in the planner's stated error. They are
+  hidden within 0.15 wavelengths of any surface, where the field of the discrete currents depends
+  on the mesh, and inside radome walls and solid bodies.
 - Platforms were at most 12 wavelengths long.
 - Reciprocity holds by construction in the moment method and is not listed as evidence there.
   Power balance nearly does too: it tests that the far field and the matrix agree with each
