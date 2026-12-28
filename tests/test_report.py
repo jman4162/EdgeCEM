@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from edgecem import planner, report
-from edgecem.bundle import load_view, write_view
+from edgecem.bundle import load_view
 from edgecem.cli import main
 from edgecem.report import Pack, embed, payload, write_explore, write_report
 from edgecem.tools import EXAMPLE
@@ -128,9 +128,8 @@ def test_an_unlabelled_run_gets_no_report(page, folder, tmp_path):
 
 def test_a_suspect_run_says_so(page, folder, tmp_path, capsys):
     outcome = planner.run(SMALL | {"radome": None})
-    outcome.failed_checks.append("made up for this test")
-    planner.write_results(outcome, tmp_path)
-    write_view(outcome, tmp_path)
+    outcome.summary.update(status="suspect", failed_checks=["made up for this test"])
+    planner.write_run(tmp_path, outcome)
     assert main(["report", str(tmp_path), "--no-explore"]) == 4
     reply = json.loads(capsys.readouterr().out)
     assert reply["status"] == "suspect"

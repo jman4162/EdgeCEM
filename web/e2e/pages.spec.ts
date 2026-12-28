@@ -114,7 +114,7 @@ test('Explore works from the keyboard and labels what was not checked', async ({
   await expect.poll(() => colours(page)).toBeGreaterThan(40);
   const strength = page.locator('.gauge strong');
   const before = await strength.textContent();
-  const slider = page.getByLabel('Thickness of the wall');
+  const slider = page.getByRole('slider', { name: 'Thickness of the wall' });
   await slider.focus();
   for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
   await expect(page.locator('.lens')).toBeVisible();
@@ -132,10 +132,10 @@ test('the wall can be pulled and the beam dragged', async ({ page }) => {
   await page.mouse.down();
   await page.mouse.move(lens.x + 0.6 * lens.width, lens.y + 60, { steps: 5 });
   await page.mouse.up();
-  await expect(page.getByLabel('Thickness of the wall')).not.toHaveValue('0');
+  await expect(page.getByRole('slider', { name: 'Thickness of the wall' })).not.toHaveValue('0');
 
   await page.getByRole('button', { name: 'Steering' }).click();
-  const slider = page.getByLabel('Direction of the beam');
+  const slider = page.getByRole('slider', { name: 'Direction of the beam' });
   await expect(slider).toHaveValue('20');
   // find the grip by the cursor it gives, then drag it to the left
   const stage = (await page.locator('.stage').boundingBox())!;

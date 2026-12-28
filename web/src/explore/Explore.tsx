@@ -177,7 +177,11 @@ export function Explore({ data }: { data: Data }) {
 export function Gauge({ design, loss }: { design: Design; loss: number }) {
   const value = percent(loss);
   const error = design.expected_error_db;
-  const [low, high] = [percent(loss + error), Math.min(percent(loss - error), 100)];
+  // a wall adds no power, so more than 100% can only come from a beam that got narrower
+  const [low, high] = [
+    percent(loss + error),
+    Math.min(percent(loss - error), Math.max(value, 100)),
+  ];
   const rough = design.status !== 'ok';
   return (
     <div className={rough ? 'gauge rough' : 'gauge'} role="status">
@@ -186,12 +190,14 @@ export function Gauge({ design, loss }: { design: Design; loss: number }) {
       </p>
       <div className="bar" aria-hidden="true">
         <i style={{ width: `${Math.min(value, 100)}%` }} />
-        <b style={{ left: `${low}%`, width: `${high - low}%` }} />
+        <b style={{ left: `${low}%`, width: `${Math.min(high, 100) - low}%` }} />
       </div>
       <p className="note">
         {rough
           ? 'Walls like this one gave our solver trouble in tests, so take the number as a rough guide.'
           : `Our solver is not perfect. The true number should lie between ${fixed(low, 0, '%')} and ${fixed(high, 0, '%')}.`}
+        {value >= 100.5 &&
+          ' More than 100% means that the wall squeezed the beam a little, or that the solver is a little off.'}
       </p>
     </div>
   );

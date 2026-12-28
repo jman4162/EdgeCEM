@@ -65,10 +65,10 @@ export const LESSONS: Lesson[] = [
     tab: 'Nose cone',
     title: 'Dome or nose cone?',
     text: [
-      'A pointed nose slips through the air better than a dome. But now the wave meets the wall at a slant instead of head on.',
-      'Keep the same wall, change the shape, and steer the beam under each.',
+      'A pointed nose slips through the air better than a dome. But straight ahead, the wave now meets the wall at a slant instead of head on.',
+      'This wall works well under the dome. Switch between the shapes and steer the beam. Where does the nose hold back the most?',
     ],
-    start: { shape: 'nose', construction: 'sandwich', thickness_m: 6e-3, theta: 0 },
+    start: { shape: 'nose', construction: 'solid', thickness_m: 6.75e-3, theta: 0 },
     wall: false,
     steer: true,
   },

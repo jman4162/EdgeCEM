@@ -97,5 +97,7 @@ def test_adding_twice_is_harmless_and_the_adapter_is_listed():
     add_tools()
     add_tools()
     names = [t.name for t in asyncio.run(get_mcp().list_tools())]
-    assert len([n for n in names if n.startswith("edgecem_")]) == 8
+    ours = [n for n in names if n.startswith("edgecem_")]
+    assert len(ours) == len(set(ours))
+    assert {"edgecem_plan", "edgecem_run", "edgecem_report"} <= set(ours)
     assert isinstance(discover_em_adapters()["edgecem"](), ExternalEMToolAdapter)

@@ -146,9 +146,7 @@ export function Picture({ data, design, theta, bare, onSteer, onPull }: PictureP
       />
       {error && <p className="note over">{error} The numbers beside it still work.</p>}
       <p className="speed">
-        {playing
-          ? `Really ${data.frequency_hz / 1e9} billion waves a second. Shown ${slower} billion times slower.`
-          : 'The wave, frozen at one moment.'}
+        {playing ? `Slowed down ${slower} billion times` : 'The wave, frozen at one moment'}
       </p>
     </div>
   );
