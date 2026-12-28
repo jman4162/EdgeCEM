@@ -225,10 +225,7 @@ def against_meep(name: str) -> MeepErrors:
     if c["shape"] == "sphere":
         radome = Radome(sphere(c["radius"], 0.15), stack)
     else:
-        metal = c.get("metal", 0.0)  # measured from the outer tip
-        if metal:
-            metal -= tip_rise(c["radius"], c["length"], c["thickness"])
-        nose = Radome.ogive(stack, c["radius"], c["length"], c.get("edge", 0.15), metal)
+        nose = Radome.ogive(stack, c["radius"], c["length"], 0.15)
         radome = nose.translate((0, 0, -c["at"]))
     th = np.radians(data["about"]["theta_deg"])
     w = a.steering_weights(0.0, 0.0)
