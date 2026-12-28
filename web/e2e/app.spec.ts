@@ -88,6 +88,31 @@ test('the plan follows what is typed, and wrong text stops a solve', async ({ pa
   expect(faults).toEqual([]);
 });
 
+test('a preset replaces wrong text, and is what will be solved', async ({ page }) => {
+  await open(page);
+  await field(page, 'Thickness of layer 1').fill('0,9');
+  await expect(page.getByText('Type a number')).toBeVisible();
+  await page.getByRole('button', { name: 'Sandwich' }).click();
+  await expect(field(page, 'Thickness of layer 1')).toHaveValue('0.75');
+  await expect(page.getByText('Type a number')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Solve' })).toBeEnabled();
+});
+
+test('a new radome of any shape has room for elements that stand up', async ({ page }) => {
+  await open(page);
+  await field(page, 'Elements along x').fill('2');
+  await field(page, 'Elements along y').fill('2');
+  await page.getByText('Metal Vivaldi').click();
+  const shape = page.getByRole('group', { name: 'Shape' }).first();
+  for (const name of ['Dome', 'Nose cone', 'Flat']) {
+    await shape.getByText('None').click();
+    await shape.getByText(name).click();
+    await expect(verdict(page)).toContainText(/Can be solved|Refused/);
+    await expect(verdict(page)).not.toContainText('touches');
+    await expect(verdict(page)).not.toContainText('wavelengths from the array');
+  }
+});
+
 test('units change what is shown and not the design', async ({ page }) => {
   await open(page);
   await expect(field(page, 'Radius').first()).toHaveValue('75');
@@ -121,7 +146,8 @@ test('solve, look, save, and solve again under another name', async ({ page }) =
   await field(page, 'Elements along x').fill('2');
   await field(page, 'Elements along y').fill('2');
   await expect(verdict(page)).toContainText('expected error of 0.8 dB');
-  await page.getByRole('button', { name: 'Solve' }).click();
+  await page.getByRole('button', { name: 'Solve' }).dblclick();
+  await expect(page.locator('.trouble')).toHaveCount(0);
   await expect(verdict(page)).toContainText('design-1 finished', { timeout: solving });
   await expect(verdict(page)).toContainText('within 0.8 dB');
 
@@ -131,6 +157,8 @@ test('solve, look, save, and solve again under another name', async ({ page }) =
   await expect(verdict(page)).toContainText('Can be solved');
   await page.getByRole('button', { name: 'Solve' }).click();
   await expect(page.getByRole('alert')).toContainText('already something named');
+  await field(page, 'Name of the run').fill('design-3'); // the message is about another name
+  await expect(page.getByRole('button', { name: 'Replace it' })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Look at it' }).click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('design-1');

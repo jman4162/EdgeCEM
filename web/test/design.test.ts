@@ -75,6 +75,21 @@ describe('changing the shape', () => {
       expect(reshape(wide, 'dome').radome!.radius_m!).toBeGreaterThan(corner + 0.9 * lam);
     }
   });
+  it('makes a new radome tall enough for elements that stand up', () => {
+    for (const [length_m, tall] of [[undefined, 1.5 * lam] as const, [0.08, 0.08] as const]) {
+      const element = { type: 'vivaldi' as const, ...(length_m && { length_m }) };
+      const upright = { ...base, array: { ...base.array, element } };
+      expect(reshape(upright, 'flat').radome!.height_m!).toBeGreaterThan(tall + 0.9 * lam);
+      const corner = Math.hypot(4 * 0.015, 2 * 0.015) / 2;
+      const dome = reshape(upright, 'dome').radome!.radius_m!;
+      expect(dome).toBeGreaterThan(Math.hypot(corner, tall) + 0.9 * lam);
+      const nose = reshape(upright, 'ogive').radome!;
+      // the nose is still wider than the array at the height of the tips
+      const bend = (nose.radius_m! ** 2 + nose.length_m! ** 2) / (2 * nose.radius_m!);
+      const there = Math.sqrt(bend ** 2 - tall ** 2) - bend + nose.radius_m!;
+      expect(there).toBeGreaterThan(corner + 0.5 * lam);
+    }
+  });
   it('puts a new platform wholly below the antenna', () => {
     for (const shape of ['cylinder', 'box', 'plate', 'sphere'] as const) {
       const p = replatform(base, shape).platform!;

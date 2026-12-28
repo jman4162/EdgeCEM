@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import platform
 import secrets
 import socket
 import sys
+import tempfile
 import threading
 import webbrowser
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,6 +48,18 @@ _HEADERS = {
 }
 
 
+# what a design can run into, with a text that says what to do; the MCP server passes on the same
+_FAILURES = (
+    ValueError,
+    TypeError,
+    OSError,
+    ImportError,
+    RuntimeError,
+    MemoryError,
+    ZeroDivisionError,
+)
+
+
 class _Exists(ValueError):
     """The name of a new run belongs to one that is already there."""
 
@@ -61,7 +76,7 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
 
     space = Workspace(workspace)
     runs = Runs(space.existing, space.inside)
-    planning = threading.Lock()  # meshing and CAD import, one at a time
+    planning = _Turns()  # meshing and CAD import, one at a time
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     def allowed(request: Request) -> bool:
@@ -103,8 +118,8 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
                 reply = await run_in_threadpool(work, **arguments)
             except _Exists as error:
                 return _refuse(409, str(error))
-            except (ValueError, OSError) as error:
-                return _refuse(400, str(error))
+            except _FAILURES as error:
+                return _refuse(400, str(error) or type(error).__name__)
             if isinstance(reply, str):
                 return HTMLResponse(reply, headers=_HEADERS)
             return JSONResponse(plain(reply), headers=_HEADERS)
@@ -120,7 +135,7 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
 
     def make_plan(data: dict[str, Any]) -> dict[str, Any]:
         problem = runs.localize(Problem.from_dict(data.get("problem", {})))
-        with planning:
+        with planning.take(str(data.get("page", ""))):
             work = planner.plan(problem)
         reply: dict[str, Any] = {"plan": work.to_dict(), "fields_refused": None}
         if work.feasible:
@@ -159,10 +174,20 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
         return runs.jobs.start(run_id, problem, folder, fields=data.get("fields") is True)
 
     def listing() -> dict[str, Any]:
-        return {"runs": runs.listing(space.root), "jobs": runs.jobs.all()}
+        jobs = runs.jobs.all()  # first, so that a job that ends now is still asked about again
+        return {"runs": runs.listing(space.root), "jobs": jobs}
 
     def view(run_id: str) -> dict[str, Any]:
-        return payload(runs.finished(run_id), explore=False)
+        folder = runs.finished(run_id)
+        data = payload(folder, explore=False)
+        body = (data["run"]["problem"] or {}).get("platform") or {}
+        if body.get("path"):
+            # a page for others holds only the file name; here a copy of the design needs the rest
+            given = json.loads((folder / "problem.json").read_text(encoding="utf-8"))
+            path = (space.root / given["platform"]["path"]).resolve()
+            if path.is_file() and path.is_relative_to(space.root):
+                body["path"] = path.relative_to(space.root).as_posix()
+        return data
 
     def report(run_id: str) -> str:
         return embed(viewer(), payload(runs.finished(run_id)))
@@ -192,6 +217,43 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
     return Starlette(routes=routes, lifespan=lifespan)
 
 
+class _Turns:
+    """Lets one plan be made at a time, and drops those that a newer one has replaced.
+
+    A browser that no longer wants an answer cannot stop the thread that works on it.
+    """
+
+    def __init__(self) -> None:
+        self._change = threading.Condition()
+        self._busy = False
+        self._count = 0
+        self._newest: dict[str, int] = {}
+
+    @contextlib.contextmanager
+    def take(self, page: str) -> Iterator[None]:
+        """Wait for the turn of ``page``, which names an open page; without a name, just wait."""
+        with self._change:
+            self._count += 1
+            mine = self._count
+            if page:
+                self._newest[page] = mine
+                self._change.notify_all()
+
+            def replaced() -> bool:
+                return bool(page) and self._newest[page] != mine
+
+            self._change.wait_for(lambda: replaced() or not self._busy)
+            if replaced():
+                raise ValueError("a newer design has replaced this one")
+            self._busy = True
+        try:
+            yield
+        finally:
+            with self._change:
+                self._busy = False
+                self._change.notify_all()
+
+
 def _list(data: dict[str, Any], name: str) -> list[Any]:
     value = data.get(name)
     if not isinstance(value, list) or not 0 < len(value) <= 100:
@@ -207,14 +269,44 @@ def serve(workspace: str | Path, port: int = 0, open_browser: bool = True) -> No
         raise ImportError("the local app needs: pip install 'edgecem[ui]'") from error
     viewer()  # a missing page should fail here and not in the browser
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        if os.name == "posix":  # else a restart on the same port fails for a minute
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", port))
+        listener.listen()  # so that whoever reads the address below can connect at once
         port = listener.getsockname()[1]
         token = secrets.token_urlsafe(32)
         app = create_app(workspace, token, port)
         url = f"http://127.0.0.1:{port}/#{token}"
         print(json.dumps({"url": url, "workspace": str(Path(workspace).resolve())}), flush=True)
         print(f"EdgeCEM is at {url}\nPress Ctrl-C to stop it.", file=sys.stderr, flush=True)
-        if open_browser:
-            threading.Timer(0.5, webbrowser.open, [url]).start()
         config = uvicorn.Config(app, log_level="warning", access_log=False)
-        uvicorn.Server(config).run(sockets=[listener])
+        server = uvicorn.Server(config)
+        if not open_browser:
+            server.run(sockets=[listener])
+            return
+        with _doorway(url, Path(workspace)) as address:
+            threading.Timer(0.5, webbrowser.open, [address]).start()
+            server.run(sockets=[listener])
+
+
+@contextlib.contextmanager
+def _doorway(url: str, workspace: Path) -> Iterator[str]:
+    """An address to open that does not show the token to other people on this computer.
+
+    On Linux a browser is started with the address on its command line, which every user can read.
+    There it gets the name of a file that only this user can read, and that leads on. The file is
+    in the workspace because browsers in a sandbox often see the home folder but not ``/tmp``.
+    """
+    if platform.system() != "Linux":
+        yield url
+        return
+    # mkstemp makes files that only their owner can read
+    handle, name = tempfile.mkstemp(
+        ".html", "open-edgecem-", workspace if workspace.is_dir() else None
+    )
+    try:
+        with os.fdopen(handle, "w") as out:
+            out.write(f"<!doctype html><script>location.replace({json.dumps(url)})</script>")
+        yield Path(name).resolve().as_uri()
+    finally:
+        Path(name).unlink(missing_ok=True)

@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { load } from '../data/decode';
 import type { Explore, Run, View } from '../data/types';
 import { type Api, type Job, type Planned, Refusal, type RunRow } from './api';
+import { opening, useChoices } from '../store';
 import type { Problem, Unit } from './design';
 
 export type Page = 'design' | 'runs' | 'run' | 'explore';
@@ -24,6 +25,8 @@ interface AppState {
   wall: View['wall'] | null;
   runs: RunRow[];
   jobs: Job[];
+  /** A run was asked for, and the server has not answered yet. */
+  starting: boolean;
   open: Run | null;
   explore: Explore | null;
   /** Fields whose text is not a usable value. The design still holds their last good one. */
@@ -46,6 +49,7 @@ export const useApp = create<AppState>(() => ({
   wall: null,
   runs: [],
   jobs: [],
+  starting: false,
   open: null,
   explore: null,
   faults: [],
@@ -149,15 +153,19 @@ export function edit(problem: Problem): void {
 }
 
 let following = false;
+let askAgain = false;
 
 /** Asks for the state of running jobs until none is left. */
 export async function follow(): Promise<void> {
+  askAgain = true; // an answer on its way may be older than what the caller wants to see
   if (following) return;
   following = true;
   try {
     for (;;) {
+      askAgain = false;
       const { runs, jobs } = await api().runs();
       set({ runs, jobs });
+      if (askAgain) continue;
       if (!jobs.some((j) => j.state === 'running')) return;
       await new Promise((done) => setTimeout(done, 700));
     }
@@ -168,17 +176,24 @@ export async function follow(): Promise<void> {
   }
 }
 
+/** Whether a run would save its wave: asked for, and possible. */
+export const savesFields = (s: Pick<AppState, 'fields' | 'planned'>): boolean =>
+  s.fields && !s.planned?.fields_refused;
+
 /** Starts solving. Returns the reason when a run of this name is already there. */
 export async function solve(replace: boolean): Promise<string | null> {
-  const { problem, name, fields, planned, faults } = get();
-  if (!problem || !planned?.plan.feasible || faults.length) return null;
+  const { problem, name, planned, faults, starting } = get();
+  if (!problem || !planned?.plan.feasible || faults.length || starting) return null;
+  set({ starting: true });
   try {
-    await api().begin(name, problem, fields && !planned.fields_refused, replace);
-    set({ trouble: null });
+    const job = await api().begin(name, problem, savesFields(get()), replace);
+    set({ trouble: null, jobs: [...get().jobs.filter((j) => j.job !== name), job] });
   } catch (error) {
     if (error instanceof Refusal && error.code === 409) return error.message;
     set({ trouble: words(error) });
     return null;
+  } finally {
+    set({ starting: false });
   }
   void follow();
   return null;
@@ -193,6 +208,7 @@ export const cancel = (id: string): Promise<void> =>
 export const openRun = (id: string): Promise<void> =>
   attempt(async () => {
     const { run } = await load(await api().view(id));
+    if (run) useChoices.getState().set(opening(run.view.scan));
     set({ open: run, page: 'run' });
   });
 

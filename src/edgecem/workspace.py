@@ -90,10 +90,12 @@ class Runs:
             try:
                 source = path / "view.json"
                 view = json.loads(source.read_text(encoding="utf-8"))
+                if not isinstance(view, dict) or view.get("kind") != "edgecem-view":
+                    continue
                 check_labels(view)
                 made = source.stat().st_mtime
                 fields = any(f["planes"] for f in view["frequencies"])
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
             busy = self.jobs.busy(path)
             state = "running" if busy else self.jobs.unfinished(path) or "finished"

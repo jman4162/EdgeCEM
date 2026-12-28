@@ -17,8 +17,12 @@ interface TextProps {
 
 export function TextField({ label, shown, take, unit, hideLabel, wide }: TextProps) {
   const id = useId();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [fault, setFault] = useState<string | null>(null);
+  const [typed, setTyped] = useState<{ text: string; fault: string | null; over: string } | null>(
+    null,
+  );
+  // wrong text belongs to the value it was typed over, and goes when that is changed elsewhere
+  const draft = typed && (typed.fault === null || typed.over === shown) ? typed : null;
+  const fault = draft?.fault ?? null;
   useEffect(() => {
     report(id, fault !== null);
     return () => report(id, false);
@@ -35,21 +39,19 @@ export function TextField({ label, shown, take, unit, hideLabel, wide }: TextPro
           inputMode={wide ? undefined : 'decimal'}
           autoComplete="off"
           spellCheck={false}
-          value={draft ?? shown}
+          value={draft?.text ?? shown}
           aria-invalid={fault !== null}
           aria-describedby={fault ? `${id}-fault` : undefined}
           onChange={(e) => {
-            setDraft(e.target.value);
-            setFault(take(e.target.value));
+            const text = e.target.value;
+            setTyped({ text, fault: take(text), over: shown });
           }}
           onBlur={() => {
             // keep wrong text on screen with its reason; right text gets its tidy form
-            if (fault === null) setDraft(null);
+            if (fault === null) setTyped(null);
           }}
           onKeyDown={(e) => {
-            if (e.key !== 'Escape') return;
-            setDraft(null);
-            setFault(null);
+            if (e.key === 'Escape') setTyped(null);
           }}
         />
         {unit && <span className="unit">{unit}</span>}

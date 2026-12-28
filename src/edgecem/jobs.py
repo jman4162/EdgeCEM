@@ -276,10 +276,13 @@ class JobManager:
 
     @staticmethod
     def _last_line(job: _Job) -> str:
-        with (job.folder / "log.txt").open("rb") as log:
-            log.seek(0, os.SEEK_END)
-            log.seek(max(0, log.tell() - 4096))
-            lines = log.read().decode(errors="replace").split("\n")
+        try:
+            with (job.folder / "log.txt").open("rb") as log:
+                log.seek(0, os.SEEK_END)
+                log.seek(max(0, log.tell() - 4096))
+                lines = log.read().decode(errors="replace").split("\n")
+        except OSError:  # systems clean their temporary folders after some days
+            return ""
         return next((x.strip()[:500] for x in reversed(lines) if x.strip()), "starting")
 
     @staticmethod

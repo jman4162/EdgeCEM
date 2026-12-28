@@ -18,6 +18,7 @@ export interface Radome {
   half_angle_deg?: number;
   offset_z_m?: number;
 }
+export type LengthUnit = 'm' | 'cm' | 'mm' | 'in' | 'ft';
 export interface Platform {
   shape: 'plate' | 'box' | 'cylinder' | 'sphere' | 'file';
   center_m?: [number, number, number];
@@ -26,7 +27,7 @@ export interface Platform {
   length_m?: number;
   axis?: 'x' | 'y' | 'z';
   path?: string;
-  unit?: string;
+  unit?: LengthUnit;
 }
 /** As src/edgecem/problem.py describes it. Keys the form does not show are kept as they are. */
 export interface Problem {
@@ -109,9 +110,19 @@ export function reshape(problem: Problem, shape: Radome['shape'] | 'none'): Prob
   const lam = wavelength(Math.max(...problem.frequencies_hz));
   const { array, radome } = problem;
   const across = Math.hypot(array.nx * array.dx_m, array.ny * array.dy_m) / 2;
-  const radius = radome?.radius_m ?? round(across + lam);
+  // dipoles lie flat; the planner makes a Vivaldi 1.5 wavelengths tall unless it is told otherwise
+  const { type, length_m } = array.element;
+  const tall = type === 'vivaldi' ? (typeof length_m === 'number' ? length_m : 1.5 * lam) : 0;
+  const least = Math.hypot(across, tall) + lam;
+  const kept = radome?.radius_m ?? 0;
   const layers = radome?.layers ?? (PRESETS[0] as Preset).layers(lam).map(tidy);
-  if (shape === 'dome') return { ...problem, radome: { shape, layers, radius_m: radius } };
+  if (shape === 'dome') {
+    return { ...problem, radome: { shape, layers, radius_m: kept || round(least) } };
+  }
+  // a nose twice as long as its radius bends with 2.5 radii, and is this wide at a height
+  const width = (r: number): number => Math.sqrt((2.5 * r) ** 2 - tall ** 2) - 1.5 * r;
+  let radius = kept || round(across + lam);
+  while (tall > 0 && !(width(radius) >= across + lam)) radius = round(1.05 * radius + 1e-4);
   if (shape === 'ogive') {
     const length = Math.max(radome?.length_m ?? 0, round(2 * radius));
     return { ...problem, radome: { shape, layers, radius_m: radius, length_m: length } };
@@ -119,7 +130,7 @@ export function reshape(problem: Problem, shape: Radome['shape'] | 'none'): Prob
   const size = round(2 * radius + 2 * lam);
   return {
     ...problem,
-    radome: { shape, layers, height_m: round(lam), size_x_m: size, size_y_m: size },
+    radome: { shape, layers, height_m: round(tall + lam), size_x_m: size, size_y_m: size },
   };
 }
 
@@ -133,7 +144,7 @@ export function replatform(problem: Problem, shape: Platform['shape'] | 'none'):
     box: { shape, size_m: [l, 2 * r, r], center_m: below(r / 2 + lam) },
     plate: { shape, size_m: [l, l, 0], center_m: below(lam) },
     sphere: { shape, radius_m: r, center_m: below(r + lam) },
-    file: { shape, path: '', unit: 'm', center_m: [0, 0, 0] },
+    file: { shape, path: '', unit: 'mm', center_m: [0, 0, 0] },
   };
   return { ...problem, platform: made[shape] };
 }

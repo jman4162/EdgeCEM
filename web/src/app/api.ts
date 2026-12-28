@@ -66,12 +66,21 @@ const KEY = 'edgecem-token';
 /** The token comes after # in the address. It is kept for this tab, and removed from the address. */
 export function takeToken(): string {
   const given = window.location.hash.slice(1);
-  if (given) {
-    sessionStorage.setItem(KEY, given);
-    window.history.replaceState(null, '', window.location.pathname);
+  // a new address pasted into this tab changes only the part after #, which loads nothing
+  window.addEventListener('hashchange', () => {
+    if (window.location.hash.length > 1) window.location.reload();
+  });
+  if (given) window.history.replaceState(null, '', window.location.pathname);
+  try {
+    if (given) sessionStorage.setItem(KEY, given);
+    return given || (sessionStorage.getItem(KEY) ?? '');
+  } catch {
+    return given; // the browser keeps nothing, so a reload will need the address again
   }
-  return given || (sessionStorage.getItem(KEY) ?? '');
 }
+
+/** Tells this page from others, so that its newer designs replace its older ones. */
+const PAGE = String(Math.random()).slice(2);
 
 export class Api {
   constructor(private readonly token: string) {}
@@ -110,7 +119,11 @@ export class Api {
     this.json('runs', { run_id: id, problem, fields, replace });
 
   async plan(problem: Problem, signal: AbortSignal): Promise<Planned> {
-    const reply = await this.json<Planned & { blob: string }>('plan', { problem }, signal);
+    const reply = await this.json<Planned & { blob: string }>(
+      'plan',
+      { problem, page: PAGE },
+      signal,
+    );
     const meshes = resolve(reply.meshes, await unpack(reply.blob)) as Partial<View['meshes']>;
     return { ...reply, meshes: meshes.array ? { ...meshes, array: meshes.array } : null };
   }

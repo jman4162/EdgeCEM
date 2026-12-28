@@ -10,7 +10,7 @@ import { fixed, frequency, sentence } from '../ui/format';
 import { Plot } from '../ui/Plot';
 import { DesignForm } from './DesignForm';
 import { type Form, type Problem, write } from './design';
-import { cancel, openRun, solve, useApp } from './state';
+import { cancel, openRun, savesFields, solve, useApp } from './state';
 
 export function DesignPage({ problem }: { problem: Problem }) {
   return (
@@ -82,15 +82,17 @@ const ENDED: Record<string, string> = {
 };
 
 function Verdict() {
-  const { planned, planError, faults, name, fields, runs, jobs } = useApp();
-  const [clash, setClash] = useState<string | null>(null);
+  const app = useApp();
+  const { planned, planError, faults, name, runs, jobs, starting } = app;
+  const [clash, setClash] = useState<{ name: string; text: string } | null>(null);
   // the newest one, which may be of an earlier design, so it is always named
   const job = jobs.find((j) => j.state === 'running') ?? jobs[jobs.length - 1];
   const running = job?.state === 'running';
   const plan = planned?.plan;
+  const ready = !!plan?.feasible && !running && !starting && faults.length === 0 && !!name;
   const go = (replace: boolean): void => {
     setClash(null);
-    void solve(replace).then(setClash);
+    void solve(replace).then((text) => setClash(text === null ? null : { name, text }));
   };
   return (
     <section className="verdict-box" aria-label="Plan">
@@ -148,7 +150,6 @@ function Verdict() {
               spellCheck={false}
               disabled={running}
               onChange={(e) => {
-                setClash(null);
                 useApp.setState({ name: e.target.value.replace(/[^A-Za-z0-9_-]/g, '-') });
               }}
             />
@@ -157,28 +158,23 @@ function Verdict() {
         <label className="check">
           <input
             type="checkbox"
-            checked={fields && !planned?.fields_refused}
+            checked={savesFields(app)}
             disabled={!!planned?.fields_refused}
             onChange={(e) => useApp.setState({ fields: e.target.checked })}
           />
           Save the wave (takes longer)
         </label>
-        <button
-          type="button"
-          className="main"
-          disabled={!plan?.feasible || running || faults.length > 0 || !name}
-          onClick={() => go(false)}
-        >
+        <button type="button" className="main" disabled={!ready} onClick={() => go(false)}>
           Solve
         </button>
       </div>
       {planned?.fields_refused && (
         <p className="note">The wave cannot be saved: {planned.fields_refused}.</p>
       )}
-      {clash && (
+      {clash?.name === name && (
         <p className="clash" role="alert">
-          {sentence(clash)}.{' '}
-          <button type="button" className="plain" onClick={() => go(true)}>
+          {sentence(clash.text)}.{' '}
+          <button type="button" className="plain" disabled={!ready} onClick={() => go(true)}>
             Replace it
           </button>
         </p>
@@ -270,10 +266,10 @@ function Wall({ problem }: { problem: Problem }) {
 }
 
 function Share({ problem }: { problem: Problem }) {
-  const { name, fields } = useApp();
+  const app = useApp();
   const [form, setForm] = useState<Form>('command');
   const [copied, setCopied] = useState(false);
-  const text = write(form, problem, name || 'design', fields);
+  const text = write(form, problem, app.name || 'design', savesFields(app));
   return (
     <details className="share">
       <summary>Use this design elsewhere</summary>

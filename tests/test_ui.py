@@ -4,6 +4,7 @@ import base64
 import copy
 import gzip
 import json
+import platform
 import subprocess
 import sys
 import threading
@@ -18,7 +19,7 @@ from edgecem.tools import EXAMPLE
 
 starlette = pytest.importorskip("starlette.testclient")
 from edgecem.ui import server
-from edgecem.ui.server import MAX_BODY, TOKEN_HEADER, create_app
+from edgecem.ui.server import MAX_BODY, TOKEN_HEADER, _doorway, _Turns, create_app
 
 PORT = 8123
 TOKEN = "the token of this session"
@@ -93,13 +94,9 @@ def test_the_server_listens_on_this_computer_only(tmp_path):
             address, token = url.split("/#")
             assert address.startswith("http://127.0.0.1:")
             ask = urllib.request.Request(f"{address}/api/start", headers={TOKEN_HEADER: token})
-            for _ in range(50):
-                try:
-                    with urllib.request.urlopen(ask, timeout=5) as reply:
-                        assert json.load(reply)["workspace"] == str(tmp_path.resolve())
-                    break
-                except ConnectionError:
-                    time.sleep(0.1)
+            # the first try must do: the address is printed once somebody listens there
+            with urllib.request.urlopen(ask, timeout=30) as reply:
+                assert json.load(reply)["workspace"] == str(tmp_path.resolve())
         finally:
             p.terminate()
 
@@ -208,6 +205,86 @@ def test_runs_made_elsewhere_are_listed_and_unlabelled_ones_are_not(client, tmp_
     (tmp_path / "notes").mkdir()
     assert [r["run_id"] for r in client.get("/api/start").json()["runs"]] == ["by_agent"]
     assert "label" in client.get("/api/runs/bare/view").json()["error"]
+
+
+def test_a_copy_of_a_design_still_finds_its_cad_file(client, tmp_path):
+    planner.run(SMALL, out_dir=tmp_path / "run")
+    (tmp_path / "cad").mkdir()
+    (tmp_path / "cad" / "plane.step").write_text("")
+    source = tmp_path / "run" / "problem.json"
+    problem = json.loads(source.read_text())
+    for path, shown in (
+        (tmp_path / "cad" / "plane.step", "cad/plane.step"),
+        ("cad/plane.step", "cad/plane.step"),
+        ("/elsewhere/secret/plane.step", "plane.step"),
+        ("../plane.step", "plane.step"),
+    ):
+        source.write_text(json.dumps(problem | {"platform": {"shape": "file", "path": str(path)}}))
+        run = client.get("/api/runs/run/view").json()["run"]
+        assert run["problem"]["platform"]["path"] == shown
+        page = client.get("/api/runs/run/report").text
+        assert '"path":"plane.step"' in page  # a page to give away holds the name alone
+
+
+def test_a_newer_design_of_the_same_page_replaces_the_ones_that_wait():
+    turns, order = _Turns(), []
+    started, go = threading.Event(), threading.Event()
+
+    def plan(page, name, hold=False):
+        try:
+            with turns.take(page):
+                order.append(name)
+                if hold:
+                    started.set()
+                    assert go.wait(10)
+        except ValueError:
+            order.append(f"{name} replaced")
+
+    threads = [threading.Thread(target=plan, args=("a", "first", True))]
+    threads[0].start()
+    assert started.wait(10)
+    for page, name in (("a", "old"), ("b", "other page"), ("a", "new")):
+        threads.append(threading.Thread(target=plan, args=(page, name)))
+        threads[-1].start()
+        time.sleep(0.05)
+    threads[1].join(10)  # it leaves at once and does not hold a thread until the first one ends
+    assert order == ["first", "old replaced"]
+    go.set()
+    for t in threads:
+        t.join(10)
+    assert sorted(order[2:]) == ["new", "other page"]
+
+
+def test_other_files_called_view_json_do_not_stop_the_list(client, tmp_path):
+    for i, text in enumerate(("[]", '"x"', "3", "{}", '{"kind": "edgecem-view"}', "{")):
+        folder = tmp_path / f"other-{i}"
+        folder.mkdir()
+        (folder / "view.json").write_text(text)
+    reply = client.get("/api/start")
+    assert reply.status_code == 200
+    assert not any(r["run_id"].startswith("other") for r in reply.json()["runs"])
+
+
+def test_a_missing_extra_says_what_to_install(client, monkeypatch):
+    def missing(*_):
+        raise ImportError("reading CAD files needs gmsh: pip install 'edgecem[cad]'")
+
+    monkeypatch.setattr(planner, "plan", missing)
+    reply = client.post("/api/plan", json={"problem": SMALL})
+    assert reply.status_code == 400
+    assert "edgecem[cad]" in reply.json()["error"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="files have no such rights there")
+def test_on_linux_the_command_line_of_the_browser_does_not_hold_the_token(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    with _doorway("http://127.0.0.1:1/#secret", tmp_path) as address:
+        assert "secret" not in address
+        (page,) = tmp_path.iterdir()
+        assert address == page.resolve().as_uri()
+        assert page.stat().st_mode & 0o077 == 0
+        assert 'location.replace("http://127.0.0.1:1/#secret")' in page.read_text()
+    assert not list(tmp_path.iterdir())
 
 
 def test_plans_at_the_same_time_all_answer(client):

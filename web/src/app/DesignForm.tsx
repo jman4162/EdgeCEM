@@ -366,6 +366,17 @@ function PlatformPart({ problem }: { problem: Problem }) {
               }}
             />
           )}
+          {platform.shape === 'file' && !/\.(step|stp|iges|igs)$/i.test(platform.path ?? '') && (
+            <Choice
+              label="Unit of the numbers in the file, which STL, BREP and MSH do not state"
+              value={platform.unit ?? 'm'}
+              options={(['mm', 'cm', 'm', 'in', 'ft'] as const).map((u) => ({
+                value: u,
+                label: u,
+              }))}
+              onChange={(u) => set({ unit: u })}
+            />
+          )}
           <div className="fields">
             {(platform.shape === 'cylinder' || platform.shape === 'sphere') && (
               <NumberField

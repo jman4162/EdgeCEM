@@ -148,6 +148,9 @@ manager, and uses the same rules for files as the MCP server (`edgecem.workspace
   elsewhere cannot reach the app by pointing its own name at this computer. Calls under `/api` need the
   token of the session in a header. The browser gets it in the part of the address after `#`, which is never
   sent, and keeps it for the tab. There are no CORS headers.
+- On Linux every user can read the command lines of others, so there the browser is started with a file that
+  only its owner can read and that leads on to the address with the token.
+- One plan is made at a time. A newer design from the same page takes the place of those that wait.
 - The design in the page is the problem file, in metres. Units change only how numbers are shown.
 - Each edit clears the old verdict before the planner is asked again, and only the answer to the newest
   edit is used. Solve is off while there is no verdict, or while a field holds text that is not a usable number.
