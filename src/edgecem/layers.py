@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -42,6 +43,21 @@ class Layer:
         """Complex relative permittivity."""
         return complex(self.eps_r, -self.eps_r * self.loss_tangent)
 
+    def at(self, frequency: float) -> Layer:  # noqa: ARG002 - the constants hold everywhere
+        """The layer itself, since its constants do not depend on frequency."""
+        return self
+
+
+class AnyLayer(Protocol):
+    """A :class:`Layer`, or one whose constants follow from the frequency."""
+
+    @property
+    def thickness(self) -> float:
+        """Thickness in metres."""
+
+    def at(self, frequency: float) -> Layer:
+        """The layer with its constants at one frequency."""
+
 
 @dataclass(frozen=True)
 class WallResponse:
@@ -62,9 +78,9 @@ class WallResponse:
 class LayerStack:
     """Dielectric layers in air, listed from the side the wave arrives on."""
 
-    layers: tuple[Layer, ...]
+    layers: tuple[AnyLayer, ...]
 
-    def __init__(self, layers: Sequence[Layer]) -> None:
+    def __init__(self, layers: Sequence[AnyLayer]) -> None:
         """Store the layers in order."""
         if not layers:
             raise ValueError("a wall needs at least one layer")
@@ -93,6 +109,10 @@ class LayerStack:
         """The same wall seen from its other side."""
         return LayerStack(self.layers[::-1])
 
+    def at(self, frequency: float) -> tuple[Layer, ...]:
+        """The layers with their constants at one frequency."""
+        return tuple(layer.at(frequency) for layer in self.layers)
+
     def response(self, frequency: float, cos_theta: ArrayLike) -> WallResponse:
         """Exact response at incidence angles given by their cosines.
 
@@ -106,12 +126,13 @@ class LayerStack:
             raise ValueError("cos_theta must lie in (0, 1]")
         k = wavenumber(frequency)
         sin2 = 1 - np.minimum(c0, 1.0) ** 2
+        layers = self.at(frequency)
         out = []
         for tm in (False, True):
             t, r_front, r_back = np.ones_like(c0, complex), 0 * c0 + 0j, 0 * c0 + 0j
             y_air = np.asarray(1 / c0 if tm else c0, dtype=complex)
             y_prev = y_air
-            for layer in (*self.layers, None):
+            for layer in (*layers, None):
                 if layer is None:
                     y, phase = y_air, np.ones_like(c0, complex)
                 else:

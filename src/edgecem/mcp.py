@@ -20,6 +20,7 @@ from edgecem.jobs import solver_slot
 from edgecem.problem import LayerSpec, Problem
 from edgecem.render import render
 from edgecem.report import write_report
+from edgecem.tolerance import Tolerance
 from edgecem.tools import EXAMPLE, capabilities, wall_response  # noqa: F401 - as in 0.1
 from edgecem.workspace import Runs, Workspace
 
@@ -231,9 +232,20 @@ def register_tools(
         incidence_deg: Annotated[
             list[float], Field(description="Angles from the wall normal, 0 to 89")
         ],
+        tolerance: Annotated[
+            Tolerance | None,
+            Field(
+                description="Limits either way on every layer: thickness in metres, eps_r as a "
+                "fraction, loss_tangent as a difference. Adds the extremes of loss and phase."
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Exact transmission loss and phase of a flat layered wall, to size a radome quickly."""
-        return await _guard(lambda: wall_response(layers, frequencies_hz, incidence_deg))
+        return await _guard(
+            lambda: wall_response(
+                runs.localize_layers(layers), frequencies_hz, incidence_deg, tolerance
+            )
+        )
 
 
 async def _guard(work: Any) -> dict[str, Any]:

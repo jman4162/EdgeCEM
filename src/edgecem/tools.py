@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Sequence
 from typing import Any
@@ -9,8 +10,9 @@ from typing import Any
 import numpy as np
 
 from edgecem import planner
-from edgecem.layers import Layer, LayerStack
+from edgecem.materials import LIBRARY, Material, MaterialLayer, wall_of
 from edgecem.problem import LayerSpec
+from edgecem.tolerance import Tolerance, wall_spread
 
 _MAX_WALL_LAYERS = 100
 _MAX_WALL_POINTS = 1000
@@ -80,14 +82,30 @@ def capabilities() -> dict[str, Any]:
             "edge diffraction and creeping waves in physical optics",
             "a platform reflecting back into the array, unless it is solved in full",
         ],
+        "materials": [
+            {k: v for k, v in m.to_dict().items() if k != "rows"}
+            | {"at_middle": dict(zip(("eps_r", "loss_tangent"), m.at(_middle(m)), strict=True))}
+            for m in LIBRARY.values()
+        ],
         "example_problem": EXAMPLE,
     }
 
 
+def _middle(m: Material) -> float:
+    return math.sqrt(m.low_hz * m.high_hz)
+
+
 def wall_response(
-    layers: Sequence[LayerSpec], frequencies_hz: Sequence[float], incidence_deg: Sequence[float]
+    layers: Sequence[LayerSpec],
+    frequencies_hz: Sequence[float],
+    incidence_deg: Sequence[float],
+    tolerance: Tolerance | None = None,
 ) -> dict[str, Any]:
-    """Exact transmission and reflection of a flat layered wall, one row per case."""
+    """Exact transmission and reflection of a flat layered wall, one row per case.
+
+    With a ``tolerance``, each row also holds the extremes found over walls within it, as the
+    ``low`` and ``high`` loss and the lowest and highest change of phase.
+    """
     if not layers or len(layers) > _MAX_WALL_LAYERS:
         raise ValueError(f"layers must hold 1 to {_MAX_WALL_LAYERS} entries")
     if not frequencies_hz or len(frequencies_hz) > _MAX_WALL_POINTS:
@@ -98,7 +116,7 @@ def wall_response(
         raise ValueError(f"incidence_deg must hold 1 to {_MAX_WALL_POINTS} entries")
     if not all(math.isfinite(a) and 0 <= a <= 89 for a in incidence_deg):
         raise ValueError("incidence_deg must lie between 0 and 89")
-    stack = LayerStack([Layer(x.thickness_m, x.eps_r, x.loss_tangent) for x in layers])
+    stack = wall_of(layers)
     cosines = np.cos(np.radians(incidence_deg))
     rows = []
     for f in frequencies_hz:
@@ -116,4 +134,28 @@ def wall_response(
             }
             for i, a in enumerate(incidence_deg)
         ]
-    return {"thickness_m": stack.thickness, "response": rows}
+    out: dict[str, Any] = {"thickness_m": stack.thickness, "response": rows}
+    used = {x.material.name: x.material for x in stack.layers if isinstance(x, MaterialLayer)}
+    if used:
+        out["materials"] = [m.to_dict() for m in used.values()]
+        beyond = [m.gap(f) for m in used.values() for f in frequencies_hz if not m.covers(f)]
+        if beyond:
+            out["status"] = "suspect"
+            out["warnings"] = [f"{text}; the nearest value is used" for text in beyond]
+    if tolerance is not None:
+        for n, f in enumerate(frequencies_hz):
+            s = wall_spread(stack, f, cosines, tolerance)
+            for i in range(len(incidence_deg)):
+                row = rows[n * len(incidence_deg) + i]
+                for p, name in enumerate(("te", "tm")):
+                    row[f"loss_{name}_low_db"] = float(s.loss_low_db[p, i])
+                    row[f"loss_{name}_high_db"] = float(s.loss_high_db[p, i])
+                    row[f"phase_change_{name}_low_deg"] = float(np.degrees(s.phase_low[p, i]))
+                    row[f"phase_change_{name}_high_deg"] = float(np.degrees(s.phase_high[p, i]))
+        out["tolerance"] = {
+            "limits": dataclasses.asdict(tolerance),
+            "walls_computed": s.walls,
+            "meaning": "extremes found when every layer lies anywhere within its limits, "
+            "independently of the others; limits left out are those of the material",
+        }
+    return out

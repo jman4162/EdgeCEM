@@ -32,7 +32,7 @@ from edgecem.cad import load_mesh
 from edgecem.constants import wavelength
 from edgecem.installed import InstalledResult, _ray_origins, install
 from edgecem.interop.touchstone import write_touchstone
-from edgecem.layers import Layer, LayerStack
+from edgecem.materials import Material, material, wall_of
 from edgecem.mesh import Mesh, clearance, encloses, merge
 from edgecem.mom import estimate_memory, physical_memory
 from edgecem.primitives import box, cylinder, plate, sphere, strip_dipole, vivaldi
@@ -307,6 +307,13 @@ def _pre_mesh_refusal(p: Problem) -> Plan | None:
                 f"{part} needs roughly {count:,} triangles at {max(p.frequencies_hz) / 1e9:g} GHz, "
                 f"above the {MAX_MESH_TRIANGLES:,}-triangle meshing limit"
             )
+    if p.radome is not None:
+        reasons += [
+            f"{m.gap(f)}; give a layer of it measured values that reach there"
+            for m in _materials(p)
+            for f in p.frequencies_hz
+            if not m.covers(f)
+        ]
     total = sum(est.values())
     if not reasons and total > _MAX_TOTAL_TRIANGLES:
         reasons.append(
@@ -376,7 +383,9 @@ def build_geometry(problem: Problem) -> Geometry:
         "ground_margin_wavelengths": round(_ground_margin(problem, short) / long, 3),
     }
     if radome is not None and problem.radome is not None:
-        optical = sum(np.sqrt(x.eps_r) * x.thickness for x in radome.stack.layers)
+        optical = sum(
+            np.sqrt(x.eps_r) * x.thickness for x in radome.stack.at(max(problem.frequencies_hz))
+        )
         # from the face of the wall, not the middle surface that carries the mesh
         half = radome.stack.thickness / 2
         facts["radome_gap_wavelengths"] = _gap(array.mesh, radome.mesh, long, half)
@@ -440,6 +449,12 @@ def build_geometry(problem: Problem) -> Geometry:
     return Geometry(array, radome, platform, facts)
 
 
+def _materials(p: Problem) -> list[Material]:
+    """The materials in the radome, each once."""
+    names = [x.material for x in p.radome.layers if x.material] if p.radome is not None else []
+    return [material(name) for name in dict.fromkeys(names)]
+
+
 def _ground_margin(p: Problem, short: float) -> float:
     """How far the ground plane reaches beyond the outer cells, or 0 without one."""
     a = p.array
@@ -489,7 +504,7 @@ def _build_array(problem: Problem, short: float) -> FiniteArray:
 
 
 def _build_radome(r: RadomeSpec, edge: float) -> Radome:
-    stack = LayerStack([Layer(x.thickness_m, x.eps_r, x.loss_tangent) for x in r.layers])
+    stack = wall_of(r.layers)
     if r.shape == "flat":
         assert r.size_x_m
         assert r.size_y_m
@@ -739,6 +754,12 @@ def _notes(p: Problem, g: Geometry) -> tuple[str, ...]:
             "the dipoles have no ground plane, so they radiate up and down alike; set "
             "array.ground_spacing_m to add one"
         )
+    for m in _materials(p):
+        eps_r = "not stated" if m.eps_r_error is None else f"{100 * m.eps_r_error:.2g}% of eps_r"
+        notes.append(
+            f"{m.name}: {m.source or 'no source given'}; uncertainty {eps_r}. The expected error is "
+            "that of the solvers and does not include the material; see edgecem wall --tolerance"
+        )
     if widest > 60:
         notes.append(
             "beams beyond 60 degrees broaden and pull away from the commanded angle on a small "
@@ -821,6 +842,7 @@ def run(
         "plan": work.to_dict(),
         "results": rows,
         "definitions": DEFINITIONS,
+        "materials": [m.to_dict() for m in _materials(p)],
         "problem_sha256": work.problem_sha256,
         "software": {
             "python": machine.python_version(),
@@ -835,11 +857,13 @@ def run(
 
 
 def problem_hash(problem: Problem) -> str:
-    """SHA-256 of a problem, including the contents of its platform file if it has one."""
+    """SHA-256 of a problem, including its platform file and the values of its materials."""
     text = json.dumps(problem.to_dict(), sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(text.encode())
     if problem.platform is not None and problem.platform.shape == "file" and problem.platform.path:
         digest.update(Path(problem.platform.path).read_bytes())
+    for m in _materials(problem):  # a file, or a library entry that a later version may change
+        digest.update(json.dumps(m.to_dict(), sort_keys=True).encode())
     return digest.hexdigest()
 
 
@@ -926,7 +950,9 @@ def _describe(work: Plan, solved: _Solved, caught: list[str]) -> dict[str, Any]:
     p, full = work.problem, solved.full
     balance = full.power_balance()
     failed = []
-    lossless = p.radome is None or all(x.loss_tangent == 0 for x in p.radome.layers)
+    lossless = p.radome is None or all(
+        x.loss_tangent == 0 for x in wall_of(p.radome.layers).at(full.frequency)
+    )
     # full-wave balances to a fraction of a percent; PO and the wall model do not conserve exactly
     slack = 0.02
     slack += 0.03 if isinstance(_inner(full), RadomeResult) else 0.0

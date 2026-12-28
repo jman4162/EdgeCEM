@@ -459,7 +459,7 @@ def cover_thin(
     curvature. It ignores polarization normal to the wall, so it needs a wall much thinner
     than a wavelength. The radome mesh adds to the number of unknowns.
     """
-    contrast = sum((x.permittivity - 1) * x.thickness for x in radome.stack.layers)
+    contrast = sum((x.permittivity - 1) * x.thickness for x in radome.stack.at(frequency))
     if contrast == 0:
         return array.solve(frequency, z0, **options)
     error = thin_sheet_error(radome.stack, frequency)
@@ -487,7 +487,7 @@ def thin_sheet_error(stack: LayerStack, frequency: float, up_to: float = np.pi /
     c = np.cos(np.linspace(0, up_to, 13))
     exact = stack.response(frequency, c)
     centre = np.exp(1j * k * c * stack.thickness)
-    y = 1j * k * sum((x.permittivity - 1) * x.thickness for x in stack.layers)
+    y = 1j * k * sum((x.permittivity - 1) * x.thickness for x in stack.at(frequency))
     te = np.abs(2 * c / (2 * c + y) - exact.t_te * centre)
     tm = np.abs(2 / (2 + y * c) - exact.t_tm * centre)
     return float(max(te.max(), tm.max()))

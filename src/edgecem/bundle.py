@@ -28,6 +28,7 @@ from edgecem.fields import (
     field_plane,
 )
 from edgecem.layers import LayerStack
+from edgecem.materials import MaterialLayer
 from edgecem.mesh import Mesh
 from edgecem.radome import wall_map
 from edgecem.results import db10
@@ -298,8 +299,13 @@ def geometry_meshes(geometry: Any) -> dict[str, Any]:
         stack = geometry.radome.stack
         out["radome"]["thickness_m"] = stack.thickness
         out["radome"]["layers"] = [
-            {"thickness_m": x.thickness, "eps_r": x.eps_r, "loss_tangent": x.loss_tangent}
-            for x in stack.layers
+            {
+                "thickness_m": x.thickness,
+                "eps_r": x.eps_r,
+                "loss_tangent": x.loss_tangent,
+                "material": x.name or None,
+            }
+            for x in stack.at(299792458.0 / geometry.facts["shortest_wavelength_m"])
         ]
     return out
 
@@ -397,9 +403,19 @@ def plane_beam(plane: dict[str, Any], frequency: float, theta_deg: float) -> Fie
 
 
 def wall_loss(stack: LayerStack, frequencies: Sequence[float]) -> dict[str, NDArray[Any]]:
-    """Loss of the flat wall over angle and over a band wider than ``frequencies``."""
+    """Loss of the flat wall over angle and over a band wider than ``frequencies``.
+
+    The band stops where the data of a material in the wall stops.
+    """
     angles = np.arange(0, 86, 1.0)
-    band = np.linspace(0.6 * min(frequencies), 1.4 * max(frequencies), 101)
+    low, high = 0.6 * min(frequencies), 1.4 * max(frequencies)
+    for x in stack.layers:
+        if isinstance(x, MaterialLayer):
+            low, high = max(low, x.material.low_hz), min(high, x.material.high_hz)
+    if not low < high:  # known at one frequency, whose values then stand for a sliver around it
+        stack = LayerStack(stack.at(frequencies[0]))
+        low, high = 0.999 * frequencies[0], 1.001 * frequencies[0]
+    band = np.linspace(low, high, 101)
     cos = np.cos(np.radians(angles))
     waves = [stack.response(float(f), cos) for f in band]
     return {

@@ -13,7 +13,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from edgecem.constants import ETA0, wavenumber
-from edgecem.layers import LayerStack
+from edgecem.layers import Layer, LayerStack
 from edgecem.results import directions, spherical_basis
 from edgecem.verify.sphere import angular_functions, riccati
 
@@ -34,12 +34,12 @@ def _cross(a: ComplexArray, b: ComplexArray) -> ComplexArray:
 
 
 def _through_shell(
-    n: NDArray[np.int64], k: float, inner: float, stack: LayerStack, tm: bool
+    n: NDArray[np.int64], k: float, inner: float, layers: tuple[Layer, ...], tm: bool
 ) -> tuple[ComplexArray, ComplexArray]:
     """Inner free-space waves carried to the outer face, and the outer waves there."""
     state = _waves(n, 1.0, k * inner, tm)
     r = inner
-    for layer in stack.layers:
+    for layer in layers:
         index = complex(np.sqrt(layer.permittivity))
         a = np.moveaxis(_waves(n, index, k * r, tm), 2, 0)
         r += layer.thickness
@@ -83,7 +83,7 @@ def dipole_in_shell(
         if stack is None:
             inside.append(np.ones(len(n), dtype=complex))
             continue
-        carried, outer = _through_shell(n, k, inner_radius, stack, tm)
+        carried, outer = _through_shell(n, k, inner_radius, stack.at(frequency), tm)
         inside.append(_cross(outer[:, 0], outer[:, 1]) / _cross(carried[:, 0], outer[:, 1]))
     c, d = inside
     psi, _, dpsi, _ = riccati(n, rho)
@@ -118,7 +118,7 @@ def centred_dipole_impedance_change(
 ) -> complex:
     """Change in a short centred dipole's impedance, divided by its radiation resistance."""
     carried, outer = _through_shell(
-        np.array([1]), wavenumber(frequency), inner_radius, stack, tm=True
+        np.array([1]), wavenumber(frequency), inner_radius, stack.at(frequency), tm=True
     )
     ratio = -_cross(carried[:, 1], outer[:, 1]) / _cross(carried[:, 0], outer[:, 1])
     return complex(ratio[0])

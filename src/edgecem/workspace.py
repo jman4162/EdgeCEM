@@ -9,16 +9,21 @@ from __future__ import annotations
 import atexit
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
 from edgecem.bundle import check_labels
 from edgecem.jobs import JobManager
-from edgecem.problem import Problem
+from edgecem.problem import LayerSpec, Problem
 
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _MAX_LISTED = 500
+
+
+def _given(layer: LayerSpec) -> dict[str, Any]:
+    return {k: v for k, v in asdict(layer).items() if v is not None}
 
 
 class Workspace:
@@ -71,12 +76,24 @@ class Runs:
         return folder
 
     def localize(self, problem: Problem) -> Problem:
-        """The problem with its platform file as a path inside the workspace."""
+        """The problem with its files as paths inside the workspace."""
         data = problem.to_dict()
+        if problem.radome is not None:
+            layers = self.localize_layers(problem.radome.layers)
+            data["radome"]["layers"] = [_given(x) for x in layers]
         platform = data.get("platform") or {}
         if platform.get("path"):
             platform["path"] = str(self._read(platform["path"]))
         return Problem.from_dict(data)
+
+    def localize_layers(self, layers: Sequence[LayerSpec]) -> list[LayerSpec]:
+        """The layers, with material files as paths inside the workspace."""
+        return [
+            replace(x, material=str(self._read(x.material)))
+            if x.material and x.material.lower().endswith(".csv")
+            else x
+            for x in layers
+        ]
 
     def listing(self, root: Path) -> list[dict[str, Any]]:
         """Runs in the workspace, newest first, whoever made them.
