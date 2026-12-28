@@ -1,7 +1,11 @@
 """Runs in the background: progress, cancelling, and one solution at a time."""
 
+import errno
 import os
 import signal
+import subprocess
+import sys
+import threading
 import time
 
 import pytest
@@ -163,6 +167,103 @@ def test_closing_stops_what_is_running(tmp_path):
 def test_without_a_place_for_the_lock_solving_still_works(monkeypatch, tmp_path):
     blocked = tmp_path / "file"
     blocked.write_text("")
-    monkeypatch.setenv("XDG_CACHE_HOME", str(blocked))
+    monkeypatch.setenv("EDGECEM_LOCK_DIR", str(blocked))
     with solver_slot():
         pass
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="there is no flock")
+@pytest.mark.parametrize("code", [errno.ENOLCK, errno.ENOTSUP, errno.ENOSYS])
+def test_a_file_system_without_locks_does_not_stop_solving(monkeypatch, code):
+    import fcntl
+
+    def refuse(*_):
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(fcntl, "flock", refuse)
+    with solver_slot():
+        pass
+
+
+def test_without_lock_files_one_process_still_solves_one_at_a_time(monkeypatch, tmp_path):
+    blocked = tmp_path / "file"
+    blocked.write_text("")
+    monkeypatch.setenv("EDGECEM_LOCK_DIR", str(blocked))
+    inside, together, said = [], [], []
+
+    def solve():
+        with solver_slot(said.append):
+            inside.append(1)
+            time.sleep(0.2)
+            together.append(len(inside))
+            inside.pop()
+
+    threads = [threading.Thread(target=solve) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert together == [1, 1, 1]
+    assert said
+
+
+def test_the_lock_does_not_move_with_settings_that_servers_do_not_inherit(monkeypatch, tmp_path):
+    monkeypatch.delenv("EDGECEM_LOCK_DIR")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "elsewhere"))
+    with solver_slot():
+        assert (tmp_path / ".cache" / "edgecem" / "solver.lock").is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="kills with a signal")
+def test_a_job_ends_when_its_server_is_killed(tmp_path):
+    """Nobody could follow or cancel it any more, and it would hold the solver."""
+    script = f"""
+import time
+from pathlib import Path
+from edgecem.jobs import JobManager
+from edgecem.problem import Problem
+manager = JobManager()
+manager.start("a", Problem.from_dict({SLOW.to_dict()!r}), Path({str(tmp_path / "a")!r}))
+print(manager._jobs["a"].process.pid, flush=True)
+time.sleep(600)
+"""
+    server = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    pid = int(server.stdout.readline())
+    assert alive(pid)
+    server.kill()
+    server.wait()
+    server.stdout.close()
+    end = time.monotonic() + 60
+    while alive(pid) and time.monotonic() < end:
+        time.sleep(0.1)
+    assert not alive(pid)
+
+
+def test_a_folder_in_use_is_not_given_to_a_job(jobs, tmp_path):
+    with jobs.hold("a", tmp_path / "a"):
+        assert jobs.busy(tmp_path / "a")
+        with pytest.raises(ValueError, match="being written"):
+            jobs.start("b", SMALL, tmp_path / "a")
+        with (
+            pytest.raises(ValueError, match="being written"),
+            jobs.hold("a", tmp_path / "a"),
+        ):
+            pass
+    assert not jobs.busy(tmp_path / "a")
+
+
+def test_a_folder_remembers_that_its_last_run_did_not_finish(jobs, tmp_path):
+    out = tmp_path / "a"
+    assert jobs.unfinished(out) is None
+    with pytest.raises(ZeroDivisionError), jobs.hold("a", out):
+        1 / 0  # noqa: B018
+    assert jobs.unfinished(out) == "failed"
+    with jobs.hold("a", out):
+        pass
+    assert jobs.unfinished(out) is None
+    with solver_slot():
+        jobs.start("a", SMALL, out)
+        jobs.cancel("a")
+    assert jobs.unfinished(out) == "cancelled"

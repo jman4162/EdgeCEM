@@ -110,18 +110,19 @@ def _plan(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
 def _run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     from edgecem import planner
-    from edgecem.bundle import check_beams
-    from edgecem.jobs import solver_slot
+    from edgecem.bundle import check_fields
+    from edgecem.jobs import solver_slot, stop_with_parent
 
     work = _make_plan(args.problem)
     if not work.feasible:
         return REFUSED, work.to_dict()
-    scan = work.problem.scan
     if args.fields:
         try:
-            check_beams(len(scan.theta_deg) * len(scan.phi_deg))
+            check_fields(work)
         except ValueError as error:
             raise _InputError(str(error)) from error
+    if args.stop_with_parent:
+        stop_with_parent()
     with solver_slot(_say):
         outcome = planner.run(work, args.out, progress=_say, fields=args.fields)
     _say(f"wrote {args.out}: {outcome.label}")
@@ -207,6 +208,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also save the near field of every scan beam; this can take longer than the solution",
     )
+    sub.add_argument("--stop-with-parent", action="store_true", help=argparse.SUPPRESS)
     sub = command("wall", _wall, "loss and phase of a flat layered wall")
     sub.add_argument("problem", nargs="?", help="take the wall from this problem's radome")
     sub.add_argument(

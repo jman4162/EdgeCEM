@@ -8,8 +8,8 @@ from edgecem.constants import C0
 from edgecem.fields import FIELD_MARGIN, field_slice
 from edgecem.installed import install, solve_installed
 from edgecem.layers import Layer, LayerStack
-from edgecem.mesh import within
-from edgecem.primitives import cylinder, plate, sphere, strip_dipole
+from edgecem.mesh import merge, within
+from edgecem.primitives import box, cylinder, plate, sphere, strip_dipole
 from edgecem.radome import Radome, cover, cover_thin
 
 F = C0  # one-metre wavelength
@@ -168,3 +168,13 @@ def test_open_platforms_hide_only_their_surroundings(bare):
     tube = cylinder(0.5, 4, 0.17).rotate("y", 90).translate((0, 0, -1.5))
     s = field_slice(install(bare, tube), [(0, 0)], extent=(-3, 3, -3, 1))
     assert s.valid.any()
+
+
+def test_a_body_with_walls_inside_it_is_refused(bare):
+    """Inside and outside cannot be told apart there, so nothing may be drawn."""
+    shell = box(2.0, 2.0, 1.0, 0.25)
+    middle = plate(2.0, 2.0, 0.25)
+    joined = merge(shell, middle).translate((0, 0, -2.0))
+    assert joined.is_closed
+    with pytest.raises(ValueError, match="walls inside"):
+        field_slice(bare, [(0, 0)], platform=joined, extent=(-2, 2, -3, 1))

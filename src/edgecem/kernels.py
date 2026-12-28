@@ -361,12 +361,17 @@ def occluded(origins, targets, corners, skip, tol):
     return out
 
 
-@njit(cache=True, parallel=True)
+@njit(cache=True, nogil=True)
 def solid_angle(points, corners):
-    """Signed solid angle a surface fills around each point, in steradians."""
+    """Signed solid angle a surface fills around each point, in steradians.
+
+    Not parallel: planning calls this, perhaps while another thread solves, and Numba ends the
+    process when two threads enter parallel code at once. Callers may split the points over
+    threads of their own.
+    """
     n = len(points)
     out = np.zeros(n)
-    for i in prange(n):
+    for i in range(n):
         x, y, z = points[i, 0], points[i, 1], points[i, 2]
         total = 0.0
         for t in range(len(corners)):

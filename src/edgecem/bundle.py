@@ -19,7 +19,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from edgecem.array import ArrayBehaviour
-from edgecem.fields import FieldSlice, field_slice
+from edgecem.fields import FieldSlice, check_solids, default_extent, field_slice
 from edgecem.mesh import Mesh
 from edgecem.radome import wall_map
 
@@ -113,7 +113,7 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
     assert geometry.array is not None
     beams = [(t, p) for p in problem.scan.phi_deg for t in problem.scan.theta_deg]
     if fields:
-        check_beams(len(beams))
+        check_fields(outcome.plan)
     folder.mkdir(parents=True, exist_ok=True)
     clear_view(folder)
     (folder / _FOLDER).mkdir(exist_ok=True)
@@ -173,6 +173,7 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
         "problem_sha256": outcome.summary["problem_sha256"],
         "software": outcome.summary["software"],
         "convention": CONVENTION,
+        "scan": {"theta_deg": problem.scan.theta_deg, "phi_deg": problem.scan.phi_deg},
         "meshes": meshes,
         "frequencies": rows,
     }
@@ -184,13 +185,27 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
     return [str(path), *(str(f) for f in files)]
 
 
-def check_beams(count: int) -> None:
-    """Refuse near fields for more beams than one run may save."""
+def check_fields(work: Any) -> None:
+    """Refuse near fields that a plan's run could not save, before the long part.
+
+    ``work`` is an :class:`edgecem.planner.Plan`.
+    """
+    p, geometry = work.problem, work.geometry
+    count = len(p.scan.theta_deg) * len(p.scan.phi_deg)
     if count > MAX_BEAMS:
         raise ValueError(
             f"near fields are saved for at most {MAX_BEAMS} beams and the scan has {count}; "
             "name fewer scan angles or leave the fields out"
         )
+    for phi in p.scan.phi_deg:
+        default_extent(_framed(geometry), max(p.frequencies_hz), phi)
+    if geometry.platform is not None:
+        check_solids(geometry.platform.closed_parts())
+
+
+def _framed(geometry: Any) -> list[Mesh]:
+    """What a picture must hold: not the platform, which may be far larger than the antenna."""
+    return [geometry.array.mesh] + ([] if geometry.radome is None else [geometry.radome.mesh])
 
 
 def load_view(folder: str | Path) -> dict[str, Any]:
@@ -288,20 +303,23 @@ def _slices(
 ) -> list[dict[str, Any]]:
     beams = [(t, phi_deg) for t in theta_deg]
     out = []
-    frame: FieldSlice | None = None
+    slices: dict[str, FieldSlice] = {}
+    extent = default_extent(_framed(geometry), next(iter(cases.values())).frequency, phi_deg)
     for case, result in cases.items():
-        s = field_slice(
+        slices[case] = field_slice(
             result,
             beams,
             phi_deg,
             radome=geometry.radome if case == "covered" else None,
             platform=geometry.platform,
-            extent=frame.extent if frame else None,  # the same samples with and without a radome
-            spacing=frame.spacing if frame else None,
+            extent=extent,  # the same samples with and without a radome
         )
-        frame = frame or s
+    for case, s in slices.items():
         grid = {"a": blob.add(s.a, "<f8"), "b": blob.add(s.b, "<f8")}
         for i, (theta, phi) in enumerate(s.beams_deg):
+            pole = slices["bare"].polarization(
+                i
+            )  # one component for both, or they cannot be compared
             out.append(
                 {
                     "theta_deg": theta,
@@ -312,8 +330,8 @@ def _slices(
                     "v": s.v.tolist(),
                     **grid,
                     "margin_m": s.margin,
-                    "polarization": s.polarization(i),
-                    "wave": blob.add(s.wave(i), "<c8"),
+                    "polarization": pole,
+                    "wave": blob.add(s.wave(i, pole), "<c8"),
                     "magnitude": blob.add(s.magnitude(i), "<f4"),
                 }
             )

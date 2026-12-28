@@ -228,3 +228,38 @@ def test_a_linked_view_folder_is_refused(outcome, tmp_path):
     with pytest.raises(ValueError, match="link"):
         write_view(run, outcome)
     assert (elsewhere / "meshes.bin").read_bytes() == b"mine"
+
+
+def test_fields_too_wide_to_show_are_refused_before_solving():
+    array = PROBLEM["array"] | {"nx": 72, "ny": 1}
+    row = {**PROBLEM, "array": array, "scan": {"theta_deg": [0], "phi_deg": [0]}}
+    del row["radome"]
+    said = []
+    with pytest.raises(ValueError, match=r"wavelengths across.*near fields"):
+        planner.run(row, progress=said.append, fields=True)
+    assert said == []
+
+
+def test_with_and_without_the_radome_show_the_same_component(tmp_path):
+    """Near phi 45 both components are about as strong, and the wall changes which one wins."""
+    both = {}
+    for phi in range(30, 61, 6):
+        skew = {**PROBLEM, "scan": {"theta_deg": [0], "phi_deg": [phi]}}
+        skew["radome"] = PROBLEM["radome"] | {
+            "layers": [{"thickness_m": 0.05 * LAM, "eps_r": 3.0, "loss_tangent": 0.01}]
+        }
+        planner.run(skew, tmp_path, fields=True)
+        pair = load_view(tmp_path)["frequencies"][0]["slices"]
+        both[phi] = [s["polarization"] for s in pair]
+    assert {tuple(x) for x in both.values()} == {("across plane",) * 2, ("in plane",) * 2}
+
+
+def test_a_label_stays_short_enough_to_draw(outcome):
+    many = [f"{f} GHz: the power balance is off by a good deal" for f in range(60)]
+    bad = dataclasses.replace(
+        outcome, summary=outcome.summary | {"status": "suspect", "failed_checks": many}
+    )
+    assert bad.label.startswith("SUSPECT")
+    assert "57 more" in bad.label
+    assert "expected within" in bad.label
+    assert len(bad.label) < 500

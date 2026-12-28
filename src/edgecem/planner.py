@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 
 from edgecem.array import ArrayBehaviour, ArrayResult, FiniteArray, ScanReport
-from edgecem.bundle import check_beams, clear_view, write_view
+from edgecem.bundle import check_fields, clear_view, write_view
 from edgecem.cad import load_mesh
 from edgecem.constants import wavelength
 from edgecem.installed import InstalledResult, _ray_origins, install
@@ -170,6 +170,7 @@ class Plan:
     rejected: tuple[Choice, ...]
     notes: tuple[str, ...]
     geometry: Geometry
+    problem_sha256: str = ""  # of what was planned; empty if refused before reading any file
 
     @property
     def feasible(self) -> bool:
@@ -429,7 +430,9 @@ def build_geometry(problem: Problem) -> Geometry:
         inner = [*array.mesh.port_positions, array.mesh.vertices[-1]]
         if radome is not None:
             inner.extend([radome.mesh.vertices[0], radome.mesh.vertices[-1]])
-        facts["inside_platform"] = platform.is_closed and bool(encloses(platform, inner).any())
+        facts["inside_platform"] = any(
+            encloses(body, inner).any() for body in platform.closed_parts()
+        )
         if radome is not None:
             facts["radome_to_platform_wavelengths"] = _gap(
                 radome.mesh, platform, long, radome.stack.thickness / 2
@@ -527,6 +530,7 @@ def plan(problem: Problem | dict[str, Any]) -> Plan:
     refused = _pre_mesh_refusal(p)
     if refused is not None:
         return refused
+    digest = problem_hash(p)  # now, because a platform file may change or go away later
     geometry = build_geometry(p)
     walls: list[Method | None] = [None]
     if p.radome is not None:
@@ -546,7 +550,7 @@ def plan(problem: Problem | dict[str, Any]) -> Plan:
                 more += f"; set accuracy_db to {c.error_db:g} to get this more accurate one"
             c = Choice(c.solvers, c.unknowns, c.memory_gb, c.minutes, c.precision, (more,))
         rejected.append(c)
-    return Plan(p, chosen, tuple(rejected), _notes(p, geometry), geometry)
+    return Plan(p, chosen, tuple(rejected), _notes(p, geometry), geometry, digest)
 
 
 def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -> Choice:
@@ -776,7 +780,8 @@ class Outcome:
             parts.append(f"approximate: {', '.join(rough)}")
         if self.status == "ok":
             return "; ".join(["checks passed", *parts])
-        why = "; ".join(self.summary["failed_checks"])
+        failed = self.summary["failed_checks"]
+        why = "; ".join(failed[:3]) + (f"; and {len(failed) - 3} more" if len(failed) > 3 else "")
         return f"{self.status.upper()}, do not rely on this: {why}; {'; '.join(parts)}"
 
 
@@ -799,7 +804,7 @@ def run(
     say = progress or (lambda _: None)
     p, rows, results, bare = work.problem, [], [], []
     if fields:
-        check_beams(len(p.scan.theta_deg) * len(p.scan.phi_deg))  # before the long part
+        check_fields(work)  # before the long part
     for f in p.frequencies_hz:
         say(f"solving {f / 1e9:g} GHz with {work.choice.unknowns} unknowns")
         with warnings.catch_warnings(record=True) as caught:
@@ -816,7 +821,7 @@ def run(
         "plan": work.to_dict(),
         "results": rows,
         "definitions": DEFINITIONS,
-        "problem_sha256": problem_hash(p),
+        "problem_sha256": work.problem_sha256,
         "software": {
             "python": machine.python_version(),
             **{name: version(name) for name in ("edgecem", "numpy", "scipy", "numba")},
@@ -833,7 +838,7 @@ def problem_hash(problem: Problem) -> str:
     """SHA-256 of a problem, including the contents of its platform file if it has one."""
     text = json.dumps(problem.to_dict(), sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(text.encode())
-    if problem.platform is not None and problem.platform.path:
+    if problem.platform is not None and problem.platform.shape == "file" and problem.platform.path:
         digest.update(Path(problem.platform.path).read_bytes())
     return digest.hexdigest()
 

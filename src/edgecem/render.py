@@ -116,7 +116,7 @@ def _draw(
     size = (8, 6) if view == "wall" else (10, 6)
     figure = Figure(figsize=size, layout="constrained", facecolor="white")
     if view == "pattern":
-        beam = _draw_pattern(figure, at, theta_deg, phi_deg)
+        beam = _draw_pattern(figure, at, theta_deg, phi_deg, data["scan"]["theta_deg"][0])
     elif view == "wall":
         beam = _draw_wall(figure, data, at, theta_deg, phi_deg, quantity)
     else:
@@ -286,7 +286,7 @@ def _scale_bar(axes: Any, length: float) -> None:
 
 
 def _draw_pattern(
-    figure: Any, at: dict[str, Any], theta: float | None, phi: float | None
+    figure: Any, at: dict[str, Any], theta: float | None, phi: float | None, first: float
 ) -> tuple[float, float]:
     cuts = {case: p["cuts"] for case, p in at["patterns"].items()}
     planes = [c["phi_deg"] for c in next(iter(cuts.values()))]
@@ -295,7 +295,7 @@ def _draw_pattern(
     if not match:
         have = ", ".join(f"phi {p:g}" for p in planes)
         raise ValueError(f"no cut at phi {phi:g} was saved; have {have}")
-    theta = 0.0 if theta is None else theta
+    theta = first if theta is None else theta
     if not abs(theta) <= 90:
         raise ValueError("theta must lie within 90 degrees")
     axes = figure.subplots()

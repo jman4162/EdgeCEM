@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from edgecem import planner
-from edgecem.bundle import check_beams
+from edgecem.bundle import check_fields
 from edgecem.jobs import JobManager, solver_slot
 from edgecem.problem import LayerSpec, Problem
 from edgecem.render import render
@@ -142,9 +142,8 @@ def register_tools(
 
         def work() -> dict[str, Any]:
             folder = run_folder(run_id)
-            if jobs.busy(folder):
-                raise ValueError(f"run {run_id!r} is still running in the background")
-            with solver_slot():  # one solve at a time: each may use half the machine's memory
+            # one solve at a time: each may use half the machine's memory
+            with jobs.hold(run_id, folder), solver_slot():
                 return planner.run(localize(problem), folder).summary
 
         return await _guard(work)
@@ -177,9 +176,11 @@ def register_tools(
             with _planner_lock:
                 plan = planner.plan(local)
             if plan.choice is None:
+                if not jobs.busy(folder):
+                    jobs.mark(folder, "refused")
                 return {"job": run_id, "state": "refused", "plan": plan.to_dict()}
             if fields:
-                check_beams(len(local.scan.theta_deg) * len(local.scan.phi_deg))
+                check_fields(plan)
             return {**jobs.start(run_id, local, folder, fields), **plan.choice.to_dict()}
 
         return await _guard(work)
@@ -229,6 +230,11 @@ def register_tools(
             folder = run_folder(run_id)
             if jobs.busy(folder):
                 raise ValueError(f"run {run_id!r} is still running")
+            if (state := jobs.unfinished(folder)) is not None:
+                raise ValueError(
+                    f"the latest run {run_id!r} was {state}, so any results in its folder belong "
+                    "to an earlier problem and are not drawn; run it again, or draw another run_id"
+                )
             return render(
                 folder,
                 view,

@@ -82,7 +82,9 @@ computed afterwards and reported as `platform_reaction`, because the S-parameter
 points, so the field is wrong close to them, and inside a radome wall there is none: the wall is
 replaced by currents on its middle surface. Such places hold NaN, so no program can draw them by
 mistake. The band reaches the largest of 0.15 wavelengths, the mean mesh edge and half the wall's
-thickness from every surface that carries current. Solid bodies are hidden whole.
+thickness from every surface that carries current. Solid bodies are hidden whole, also when a fin or
+another loose sheet stands on them. A body with walls inside its skin is refused, because inside and
+outside cannot be told apart there.
 
 Outside the band, refining a radome's mesh changes the field by 0.1%, and the locally flat wall agrees
 with the wall solved in the matrix within 0.8% ([validation](validation.md)). Refining the antenna's own
@@ -106,13 +108,20 @@ outside its folder. A viewer needs no solver: it adds up ports with the steering
 `convention`.
 
 At most 64 beams get wall maps and near fields, since each can take megabytes. Asking for near fields
-of more is refused before solving; wall maps are left out, and the view says so.
+of more, or in a plane over 40 wavelengths wide, is refused before solving; wall maps are left out,
+and the view says so.
 
 ## Background runs
 
-A job is `edgecem run` in its own process, so that it can be stopped and its memory is freed. A lock
-file in the user's cache folder makes the `edgecem` command and the servers take turns. The system
-releases it when its holder ends for whatever reason. Calls to `planner.run` from Python do not wait.
+A job is `edgecem run` in its own process, so that it can be stopped and its memory is freed. It ends
+by itself when the server that started it is gone. The lock file `~/.cache/edgecem/solver.lock` makes
+the `edgecem` command and the servers take turns. The system releases it when its holder ends for
+whatever reason. Where files cannot be locked, only runs within one process take turns. Calls to
+`planner.run` from Python do not wait.
+
+The server plans in one thread while it may be solving in another. Numba's default threading ends the
+process when two threads enter parallel code together, so nothing that planning calls may be a
+parallel Numba function.
 
 ## Planner rules
 

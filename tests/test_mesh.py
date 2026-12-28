@@ -1,3 +1,4 @@
+import itertools
 import time
 
 import numpy as np
@@ -239,3 +240,28 @@ def test_encloses_is_quick_enough_for_a_picture():
     r = np.linalg.norm(points, axis=1)
     assert inside[r < 2.95].all()
     assert not inside[r > 3.0].any()
+
+
+def test_a_closed_body_with_a_fin_still_encloses_its_volume():
+    """The fin's outer edges are free, but the body it stands on is as solid as without it."""
+    body = box(1.0, 1.0, 1.0, 0.25)
+    top = np.flatnonzero(np.isclose(body.vertices[:, 2], 0.5) & np.isclose(body.vertices[:, 1], 0))
+    ridge = top[np.argsort(body.vertices[top, 0])]
+    n = len(body.vertices)
+    step = np.array([0, 0, 0.3])
+    above = body.vertices[ridge] + step
+    higher = above + step
+    rows = [ridge, n + np.arange(len(ridge)), n + len(ridge) + np.arange(len(ridge))]
+    fin = [
+        t
+        for low, high in itertools.pairwise(rows)
+        for i in range(len(ridge) - 1)
+        for t in ((low[i], low[i + 1], high[i]), (low[i + 1], high[i + 1], high[i]))
+    ]
+    finned = Mesh(
+        np.concatenate([body.vertices, above, higher]), np.concatenate([body.triangles, fin])
+    )
+    assert not finned.is_closed
+    (solid,) = finned.closed_parts()
+    assert solid.n_triangles == body.n_triangles
+    np.testing.assert_array_equal(encloses(solid, [[0, 0, 0.4], [0, 0, 0.7]]), [True, False])

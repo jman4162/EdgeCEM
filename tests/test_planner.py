@@ -1,5 +1,8 @@
 import copy
 import json
+import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -14,9 +17,12 @@ from edgecem.planner import (
     PO_OPEN,
     SHEET,
     plan,
+    problem_hash,
     run,
 )
+from edgecem.primitives import box
 from edgecem.problem import Problem
+from edgecem.tools import EXAMPLE
 
 L = 0.0299792458  # wavelength at 10 GHz
 F = 10e9
@@ -512,3 +518,57 @@ def test_dipoles_that_would_overlap_are_rejected():
         plan(ask)
     ask["array"]["element"] = {"type": "dipole", "length_m": 0.28 * L}
     assert plan(ask).feasible
+
+
+def test_planning_while_another_thread_solves_does_not_stop_the_process():
+    """An agent may plan while a run is going; Numba aborts if both enter parallel code."""
+    script = """
+import threading
+from edgecem import planner
+from edgecem.tools import EXAMPLE
+small = {**EXAMPLE, "array": {**EXAMPLE["array"], "nx": 3, "ny": 3}}
+small.pop("platform")
+solving = threading.Thread(target=lambda: [planner.run(small) for _ in range(2)])
+solving.start()
+while solving.is_alive():
+    planner.plan(EXAMPLE)
+print("both done")
+"""
+    env = {**os.environ, "NUMBA_THREADING_LAYER": "workqueue"}
+    ended = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert ended.returncode == 0, ended.stderr[-500:]
+    assert "both done" in ended.stdout
+
+
+# 3: the platform file is read before solving, and only if it is used
+def test_the_platform_file_may_go_away_after_planning(tmp_path):
+    pytest.importorskip("gmsh")
+    path = tmp_path / "body.stl"
+    corners = box(0.06, 0.06, 0.03, 0.01).translate((0, 0, -0.06)).corners
+    facets = [
+        "facet normal 0 0 0\nouter loop\n"
+        + "".join("vertex {:.9g} {:.9g} {:.9g}\n".format(*p) for p in t)
+        + "endloop\nendfacet\n"
+        for t in corners
+    ]
+    path.write_text("solid body\n" + "".join(facets) + "endsolid body\n")
+    problem = copy.deepcopy(EXAMPLE) | {"platform": {"shape": "file", "path": str(path)}}
+    problem["array"] |= {"nx": 2, "ny": 2}
+    del problem["radome"]
+    work = plan(problem)
+    before = problem_hash(work.problem)
+    path.unlink()
+    assert run(work).summary["problem_sha256"] == before
+
+
+def test_a_path_that_the_shape_does_not_use_is_not_read():
+    problem = copy.deepcopy(EXAMPLE)
+    problem["platform"]["path"] = "/nowhere/body.stl"
+    assert len(plan(problem).problem_sha256) == 64

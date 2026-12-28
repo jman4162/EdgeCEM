@@ -158,3 +158,12 @@ def test_from_the_command_line(saved, tmp_path, capsys):
     assert reply["file"].startswith(str(saved))
     assert main(["render", str(saved), "--view", "wave", "--theta-deg", "11"]) == 2
     assert main(["render", str(tmp_path), "--view", "wave"]) == 2
+
+
+def test_the_first_scanned_beam_is_the_default_in_every_view(outcome, tmp_path):
+    scan = dataclasses.replace(outcome.plan.problem.scan, theta_deg=(25.0, 40.0))
+    problem = dataclasses.replace(outcome.plan.problem, scan=scan)
+    late = dataclasses.replace(outcome, plan=dataclasses.replace(outcome.plan, problem=problem))
+    planner.write_run(tmp_path, late, fields=True)
+    for view in VIEWS:
+        assert render(tmp_path, view, tmp_path / "x.png")["theta_deg"] == 25

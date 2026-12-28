@@ -35,6 +35,8 @@ uv run edgecem example | uv run edgecem run - --out run --fields    # then: edge
 
 - gmsh writes wrong lengths after importing a STEP file in metres in the same process, so
   `cad.py` runs each import in a child process.
+- Planning runs beside a solution in the MCP server, and two threads in parallel Numba code abort the
+  process. Nothing that `planner.plan` calls may be `parallel=True`.
 - Numba caps the NumPy version. Check its release notes before raising either.
 - hatchling 1.32 writes metadata that twine rejects; the pin in `pyproject.toml` is deliberate.
 - The tag must equal the version in `pyproject.toml`. PyPI versions cannot be reused.

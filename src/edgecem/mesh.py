@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 
@@ -170,12 +172,32 @@ class Mesh:
     def closed_parts(self, keep: NDArray[np.bool_] | None = None) -> list[Mesh]:
         """Each edge-connected piece that encloses a volume, without its ports.
 
+        Sheets that stand on a closed body, such as a fin, are left out and the body is kept.
         ``keep`` limits the search to some of the triangles.
         """
         whole = self if keep is None else self._subset(np.asarray(keep, dtype=bool))
+        whole = whole._subset(whole._without_loose_sheets())
         n, labels = whole._components
-        parts = [whole._subset(labels == i) for i in range(n)]
-        return [part for part in parts if part.is_closed]
+        return [whole._subset(labels == i).oriented_outward() for i in range(n)]
+
+    def _without_loose_sheets(self) -> NDArray[np.bool_]:
+        """Which triangles are left after taking away, again and again, those with a free edge."""
+        t = self.triangles
+        left = np.ones(len(t), dtype=bool)
+        if len(t) == 0:
+            return left
+        e = np.sort(np.concatenate([t[:, [1, 2]], t[:, [2, 0]], t[:, [0, 1]]]), axis=1)
+        _, inv, uses = np.unique(e, axis=0, return_inverse=True, return_counts=True)
+        edges = inv.reshape(3, -1)
+        while (loose := left & np.any(uses[edges] == 1, axis=0)).any():
+            left &= ~loose
+            uses = uses - np.bincount(edges[:, loose].ravel(), minlength=len(uses))
+        return left
+
+    @property
+    def has_inner_walls(self) -> bool:
+        """Whether some edge joins three or more triangles, as where a bulkhead meets a hull."""
+        return bool(np.any(self._edge_counts > 2))
 
     def _subset(self, mask: NDArray[np.bool_]) -> Mesh:
         return replace(self, triangles=self.triangles[mask], tags=self.tags[mask], ports=())
@@ -354,7 +376,11 @@ def stitch(
 def encloses(surface: Mesh, points: ArrayLike) -> NDArray[np.bool_]:
     """Which points lie inside a closed surface, from the solid angle it fills around them."""
     p = np.ascontiguousarray(np.atleast_2d(np.asarray(points, dtype=float)))
-    out: NDArray[np.bool_] = np.abs(kernels.solid_angle(p, surface.corners)) > 2 * np.pi
+    corners = surface.corners
+    workers = min(os.cpu_count() or 1, 1 + len(p) * len(corners) // 2_000_000)
+    with ThreadPoolExecutor(workers) as pool:
+        parts = pool.map(lambda x: kernels.solid_angle(x, corners), np.array_split(p, workers))
+        out: NDArray[np.bool_] = np.abs(np.concatenate(list(parts))) > 2 * np.pi
     return out
 
 

@@ -77,10 +77,10 @@ class FieldSlice:
         strong = np.nansum(np.abs(across) ** 2) >= np.nansum(np.abs(along) ** 2)
         return "across plane" if strong else "in plane"
 
-    def wave(self, beam: int) -> ComplexArray:
-        """The one component of E that shows the wave best, as a complex phasor."""
+    def wave(self, beam: int, polarization: str | None = None) -> ComplexArray:
+        """One component of E as a complex phasor, by default the stronger one."""
         across, along = self._parts(beam)
-        return across if self.polarization(beam) == "across plane" else along
+        return across if (polarization or self.polarization(beam)) == "across plane" else along
 
     def at(self, beam: int, phase: float) -> FloatArray:
         """:meth:`wave` at the instant ``omega t = phase``, in radians."""
@@ -134,9 +134,12 @@ def field_slice(
         raise ValueError("beam theta must lie within 90 degrees and phi must be finite")
     lam = wavelength(result.frequency)
     shapes = _surroundings(result, radome, platform)
+    check_solids(shapes.solids)
     phi = math.radians(phi_deg)
     u, v = np.array([math.cos(phi), math.sin(phi), 0.0]), np.array([0.0, 0.0, 1.0])
-    a, b = _samples(shapes, u, v, lam, extent, spacing)
+    if extent is None:
+        extent = default_extent(shapes.framed, result.frequency, phi_deg)
+    a, b = _samples(lam, extent, spacing)
     aa, bb = np.meshgrid(a, b)
     points = aa.ravel()[:, None] * u + bb.ravel()[:, None] * v
 
@@ -214,24 +217,46 @@ def _surroundings(
     return _Surroundings(surfaces, solids, framed)
 
 
+def check_solids(solids: Sequence[Mesh]) -> None:
+    """Refuse bodies with walls inside them, whose inside and outside cannot be told apart."""
+    if any(body.has_inner_walls for body in solids):
+        raise ValueError(
+            "a closed body has walls inside it or surfaces that meet along an edge, so the places "
+            "with no field cannot be found; near fields need a body with an outer skin only"
+        )
+
+
+def default_extent(
+    meshes: Sequence[Mesh], frequency: float, phi_deg: float
+) -> tuple[float, float, float, float]:
+    """The part of the plane ``phi_deg`` that holds ``meshes`` and 2.5 wavelengths around them."""
+    phi, lam = math.radians(phi_deg), wavelength(frequency)
+    corners = np.concatenate([m.vertices for m in meshes])
+    along = corners[:, :2] @ [math.cos(phi), math.sin(phi)]
+    extent = (
+        float(along.min()) - 2.5 * lam,
+        float(along.max()) + 2.5 * lam,
+        float(corners[:, 2].min()) - 2.5 * lam,
+        float(corners[:, 2].max()) + 2.5 * lam,
+    )
+    size = max(extent[1] - extent[0], extent[3] - extent[2]) / lam
+    if size / (_MAX_POINTS - 1) > _COARSEST:
+        raise ValueError(
+            f"the plane phi {phi_deg:g} would be {size:.0f} wavelengths across, too wide to show "
+            "single waves; near fields need a smaller extent, a plane across the short side of "
+            "the array, or have to be left out"
+        )
+    return extent
+
+
 def _typical_edge(mesh: Mesh) -> float:
     """Mean edge length, weighted by area so that small feed triangles do not lower it."""
     return float(np.average(mesh.edge_lengths.mean(axis=1), weights=mesh.areas))
 
 
 def _samples(
-    shapes: _Surroundings,
-    u: FloatArray,
-    v: FloatArray,
-    lam: float,
-    extent: tuple[float, float, float, float] | None,
-    spacing: float | None,
+    lam: float, extent: tuple[float, float, float, float], spacing: float | None
 ) -> tuple[FloatArray, FloatArray]:
-    if extent is None:
-        corners = np.concatenate([m.vertices for m in shapes.framed])
-        low = [float((corners @ axis).min()) - 2.5 * lam for axis in (u, v)]
-        high = [float((corners @ axis).max()) + 2.5 * lam for axis in (u, v)]
-        extent = (low[0], high[0], low[1], high[1])
     a0, a1, b0, b1 = extent
     if not (all(math.isfinite(x) for x in extent) and a1 > a0 and b1 > b0):
         raise ValueError(

@@ -4,6 +4,7 @@ import asyncio
 import copy
 import importlib.metadata
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -13,7 +14,7 @@ import pytest
 pytest.importorskip("mcp")
 
 from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp.client.stdio import get_default_environment, stdio_client
 
 from edgecem.jobs import solver_slot
 from edgecem.mcp import EXAMPLE, create_server
@@ -42,7 +43,10 @@ def test_a_client_plans_and_runs_over_stdio(tmp_path):
 
     async def session():
         params = StdioServerParameters(
-            command=sys.executable, args=["-m", "edgecem.mcp", "--workspace", str(tmp_path)]
+            command=sys.executable,
+            args=["-m", "edgecem.mcp", "--workspace", str(tmp_path)],
+            # the client passes on few variables, and this one keeps tests off the user's lock
+            env={**get_default_environment(), "EDGECEM_LOCK_DIR": os.environ["EDGECEM_LOCK_DIR"]},
         )
         async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
             await client.initialize()
@@ -236,3 +240,16 @@ def test_coarse_cad_platforms_are_remeshed(tmp_path):
     assert not any("coarse" in w for w in reply["results"][0]["warnings"])
     low, high = reply["plan"]["geometry"]["platform_bounds_m"]
     assert (low[0], high[0]) == (-0.06, 0.06)
+
+
+def test_a_picture_is_never_taken_from_the_run_before_the_one_asked_for(server, tmp_path):
+    pytest.importorskip("matplotlib")
+    assert call(server, "edgecem_run", problem=SMALL)["status"] == "ok"
+    assert "file" in call(server, "edgecem_render", run_id="run")
+    refused = copy.deepcopy(EXAMPLE) | {"accuracy_db": 0.1}
+    for tool in ("edgecem_start_run", "edgecem_run"):
+        call(server, tool, problem=refused, run_id="run")
+        stale = call(server, "edgecem_render", run_id="run")
+        assert "earlier problem" in stale["error"]
+        assert call(server, "edgecem_run", problem=SMALL)["status"] == "ok"
+        assert "file" in call(server, "edgecem_render", run_id="run")

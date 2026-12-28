@@ -27,28 +27,60 @@ from edgecem.problem import Problem
 
 MAX_ACTIVE = 8  # running and waiting together; a waiting job already holds some memory
 _GRACE = 5.0  # seconds between asking a process to stop and killing it
+_turn = threading.Lock()  # one solution at a time in this process, also where files do not lock
 
 
 @contextlib.contextmanager
 def solver_slot(say: Callable[[str], None] | None = None) -> Iterator[None]:
     """Hold the one place for a solution, after waiting for it if it is taken.
 
-    Where no lock file can be made, as in a read-only container, nothing is locked.
+    The lock file is ``~/.cache/edgecem/solver.lock``, or in ``$EDGECEM_LOCK_DIR``. Other
+    variables do not move it, because servers are often started without them. Where a file
+    cannot be made or locked, as in a read-only container or on some network drives, only
+    solutions within one process take turns.
     """
+    waiting = False
+
+    def wait() -> None:
+        nonlocal waiting
+        if say and not waiting:
+            say("waiting for another EdgeCEM run to finish")
+        waiting = True
+
+    if not _turn.acquire(blocking=False):
+        wait()
+        _turn.acquire()
     try:
-        base = os.environ.get("XDG_CACHE_HOME")
-        folder = (Path(base) if base else Path.home() / ".cache") / "edgecem"
-        folder.mkdir(parents=True, exist_ok=True)
-        handle = (folder / "solver.lock").open("a+b")
-    except (OSError, RuntimeError):
-        yield
-        return
-    with handle:
-        if not _lock(handle, wait=False):
-            if say:
-                say("waiting for another EdgeCEM run to finish")
-            _lock(handle, wait=True)
-        yield  # closing the file releases the lock
+        try:
+            base = os.environ.get("EDGECEM_LOCK_DIR")
+            folder = Path(base) if base else Path.home() / ".cache" / "edgecem"
+            folder.mkdir(parents=True, exist_ok=True)
+            handle = (folder / "solver.lock").open("a+b")
+        except (OSError, RuntimeError):
+            yield
+            return
+        with handle:
+            if not _lock(handle, wait=False):
+                wait()
+                _lock(handle, wait=True)
+            yield  # closing the file releases the lock
+    finally:
+        _turn.release()
+
+
+def stop_with_parent() -> None:
+    """End this process when the one that started it is gone, however that happened.
+
+    The parent keeps the other end of our standard input open and writes nothing to it, so
+    reading it returns only once the parent has ended.
+    """
+
+    def watch() -> None:
+        while os.read(0, 1024):
+            pass
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 if sys.platform == "win32":
@@ -74,6 +106,8 @@ else:
             fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False
+        except OSError:  # this file system has no locks
+            pass
         return True
 
 
@@ -98,6 +132,8 @@ class JobManager:
     def __init__(self) -> None:
         """Start with no jobs."""
         self._jobs: dict[str, _Job] = {}
+        self._held: set[Path] = set()  # folders that something other than a job writes to
+        self._last: dict[Path, str] = {}  # state of the latest run into each folder
         self._guard = threading.RLock()
 
     def start(self, name: str, problem: Problem, out: Path, fields: bool = False) -> dict[str, Any]:
@@ -112,6 +148,8 @@ class JobManager:
             for job in active:
                 if job.name == name or job.out == out:
                     raise ValueError(f"job {job.name!r} is still running; cancel it or wait")
+            if out in self._held:
+                raise ValueError(f"the folder {out.name!r} is being written by another run")
             if len(active) >= MAX_ACTIVE:
                 raise ValueError(f"{MAX_ACTIVE} jobs are running or waiting; cancel one or wait")
             self._forget(name)
@@ -121,17 +159,18 @@ class JobManager:
             # -P and the job's own folder: files where the server happens to run, which an agent
             # may be able to write, must not be imported in place of Python's modules
             command = [sys.executable, "-P", "-m", "edgecem"]
-            command += ["run", str(source), "--out", str(out)]
+            command += ["run", str(source), "--out", str(out), "--stop-with-parent"]
             with (folder / "out.json").open("wb") as said, (folder / "log.txt").open("wb") as log:
                 process = subprocess.Popen(
                     [*command, "--fields"] if fields else command,
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE,  # closes when this process ends, and the job with it
                     stdout=said,
                     stderr=log,
                     cwd=folder,
                     start_new_session=True,  # so that stopping it also stops its own children
                 )
             self._jobs[name] = _Job(name, out, folder, process, time.monotonic())
+            self._last[out] = "running"
             return self.status(name)
 
     def status(self, name: str) -> dict[str, Any]:
@@ -153,9 +192,44 @@ class JobManager:
             }
 
     def busy(self, out: Path) -> bool:
-        """Whether a job that has not ended writes to the folder ``out``."""
+        """Whether something that has not ended writes to the folder ``out``."""
+        out = out.resolve()
         with self._guard:
-            return any(j.out == out.resolve() and self._running(j) for j in self._jobs.values())
+            jobs = [j for j in self._jobs.values() if j.out == out]
+            return out in self._held or any(self._running(j) for j in jobs)
+
+    @contextlib.contextmanager
+    def hold(self, name: str, out: Path) -> Iterator[None]:
+        """Keep the folder ``out`` for a run that the caller does itself."""
+        out = out.resolve()
+        with self._guard:
+            if self.busy(out):
+                raise ValueError(f"run {name!r} is still running, and its folder is being written")
+            self._held.add(out)
+            self._last[out] = "running"
+        try:
+            yield
+        except BaseException:
+            self.mark(out, "failed")
+            raise
+        else:
+            self.mark(out, "finished")
+        finally:
+            with self._guard:
+                self._held.discard(out)
+
+    def mark(self, out: Path, state: str) -> None:
+        """Record how the latest attempt to fill the folder ``out`` ended."""
+        with self._guard:
+            self._last[out.resolve()] = state
+
+    def unfinished(self, out: Path) -> str | None:
+        """How the latest run into ``out`` ended, if it left the results of an earlier one."""
+        out = out.resolve()
+        with self._guard:
+            self.busy(out)  # notices a job that has just ended
+            state = self._last.get(out, "finished")
+            return None if state == "finished" else state
 
     def cancel(self, name: str) -> dict[str, Any]:
         """Stop a job that is running or waiting. One that has ended keeps its result."""
@@ -181,6 +255,7 @@ class JobManager:
     def _forget(self, name: str) -> None:
         job = self._jobs.pop(name, None)
         if job is not None:
+            _close_input(job.process)
             shutil.rmtree(job.folder, ignore_errors=True)
 
     def _running(self, job: _Job) -> bool:
@@ -190,6 +265,8 @@ class JobManager:
         if not job.outcome:
             job.ended = time.monotonic()
             job.outcome = _outcome(job, code)
+            self._last[job.out] = job.outcome["state"]
+            _close_input(job.process)
         return False
 
     @staticmethod
@@ -210,6 +287,11 @@ class JobManager:
         except subprocess.TimeoutExpired:
             _signal(process, hard=True)
             process.wait()
+
+
+def _close_input(process: subprocess.Popen[bytes]) -> None:
+    if process.stdin is not None:
+        process.stdin.close()
 
 
 def _signal(process: subprocess.Popen[bytes], hard: bool) -> None:
