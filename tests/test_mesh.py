@@ -1,7 +1,9 @@
+import time
+
 import numpy as np
 import pytest
 
-from edgecem.mesh import Mesh, clearance, encloses, merge
+from edgecem.mesh import Mesh, _point_triangle, clearance, encloses, merge, within
 from edgecem.primitives import (
     box,
     cylinder,
@@ -200,3 +202,40 @@ def test_primitives_validate_dimensions_and_vivaldi_zero_opening_rate():
         strip_dipole(-0.5, 0.02, 8)
     v = vivaldi(pitch=0.5, length=1.5, mouth=0.42, slot=0.03, max_edge=0.12, opening_rate=0.0)
     assert v.n_components == 1
+
+
+def brute_distance(surface, points):
+    """Distance from each point to a surface, triangle by triangle."""
+    out = []
+    for p in points:
+        repeated = np.repeat(p[None], surface.n_triangles, axis=0)
+        out.append(_point_triangle(repeated, surface.corners).min())
+    return np.array(out)
+
+
+def test_within_matches_exact_distances():
+    ball = sphere(1.0, 0.3)
+    points = np.random.default_rng(0).uniform(-1.6, 1.6, (400, 3))
+    exact = brute_distance(ball, points)
+    for distance in (0.02, 0.15, 0.6):
+        np.testing.assert_array_equal(within(ball, points, distance), exact <= distance)
+
+
+def test_within_handles_no_points_and_far_points():
+    assert within(sphere(1.0, 0.4), np.zeros((0, 3)), 0.1).shape == (0,)
+    assert not within(sphere(1.0, 0.4), [[50.0, 0, 0]], 0.1).any()
+    with pytest.raises(ValueError, match="distance"):
+        within(sphere(1.0, 0.4), [[0.0, 0, 0]], -1.0)
+
+
+def test_encloses_is_quick_enough_for_a_picture():
+    """A field slice asks about tens of thousands of points against a large platform."""
+    ball = sphere(3.0, 0.17)
+    points = np.random.default_rng(1).uniform(-4, 4, (20_000, 3))
+    encloses(ball, points[:10])  # compile
+    start = time.perf_counter()
+    inside = encloses(ball, points)
+    assert time.perf_counter() - start < 10
+    r = np.linalg.norm(points, axis=1)
+    assert inside[r < 2.95].all()
+    assert not inside[r > 3.0].any()

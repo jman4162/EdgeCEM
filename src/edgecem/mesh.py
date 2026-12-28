@@ -12,6 +12,8 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from edgecem import kernels
+
 FloatArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
 
@@ -344,15 +346,32 @@ def stitch(
 
 def encloses(surface: Mesh, points: ArrayLike) -> NDArray[np.bool_]:
     """Which points lie inside a closed surface, from the solid angle it fills around them."""
-    out = []
-    for p in np.atleast_2d(np.asarray(points, dtype=float)):
-        a, b, c = np.moveaxis(surface.vertices[surface.triangles] - p, 1, 0)
-        la, lb, lc = (np.linalg.norm(x, axis=1) for x in (a, b, c))
-        top = np.einsum("ij,ij->i", a, np.cross(b, c))
-        dot = [np.einsum("ij,ij->i", x, y) for x, y in ((a, b), (b, c), (c, a))]
-        angle = 2 * np.arctan2(top, la * lb * lc + dot[0] * lc + dot[1] * la + dot[2] * lb)
-        out.append(abs(angle.sum()) > 2 * np.pi)
-    return np.array(out)
+    p = np.ascontiguousarray(np.atleast_2d(np.asarray(points, dtype=float)))
+    out: NDArray[np.bool_] = np.abs(kernels.solid_angle(p, surface.corners)) > 2 * np.pi
+    return out
+
+
+def within(surface: Mesh, points: ArrayLike, distance: float) -> NDArray[np.bool_]:
+    """Which points lie no further than ``distance`` from a surface, measured exactly."""
+    if not (np.isfinite(distance) and distance >= 0):
+        raise ValueError("distance must be finite and not negative")
+    p = np.asarray(points, dtype=float).reshape(-1, 3)
+    out = np.zeros(len(p), dtype=bool)
+    if surface.n_triangles == 0:
+        return out
+    corners, centres = surface.corners, surface.centroids
+    reach = distance + float(np.linalg.norm(corners - centres[:, None], axis=2).max())
+    tree = cKDTree(centres)
+    for start in range(0, len(p), 4096):  # bounds the memory for point-triangle pairs
+        part = p[start : start + 4096]
+        near = tree.query_ball_point(part, reach)
+        i = np.repeat(np.arange(len(part)), [len(x) for x in near])
+        if len(i) == 0:
+            continue
+        j = np.concatenate([np.asarray(x, dtype=np.int64) for x in near])
+        close = _point_triangle(part[i], corners[j]) <= distance
+        out[start + i[close]] = True
+    return out
 
 
 def clearance(a: Mesh, b: Mesh) -> float:
