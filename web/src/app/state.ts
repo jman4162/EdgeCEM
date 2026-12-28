@@ -141,7 +141,9 @@ export function edit(problem: Problem): void {
     // private windows may refuse; the design then lasts until the page is closed
   }
   asked?.abort();
+  drawing?.abort();
   clearTimeout(waiting);
+  clearTimeout(redrawing);
   const { name, runs, jobs } = get();
   const used = jobs.some((j) => j.job === name && j.state !== 'running');
   // an old verdict must not stand beside a new design, nor a new design take a used name
@@ -170,28 +172,34 @@ export function edit(problem: Problem): void {
   }, 250);
 }
 
-let drawing = 0;
+let drawing: AbortController | undefined;
+let redrawing: ReturnType<typeof setTimeout> | undefined;
 
-/** The wall chart, or why there is none. */
-async function drawWall(problem: Problem, control: AbortController): Promise<void> {
-  const mine = ++drawing;
+/** The wall chart, or why there is none. A newer one ends it, and so does a newer design. */
+async function drawWall(problem: Problem, design: AbortController): Promise<void> {
+  drawing?.abort();
+  const mine = new AbortController();
+  drawing = mine;
   const layers = problem.radome?.layers;
   let wall: WallCurves | null = null;
   let wallError: string | null = null;
   try {
     if (layers?.length) {
-      wall = await api().wall(layers, problem.frequencies_hz, get().limits, control.signal);
+      wall = await api().wall(layers, problem.frequencies_hz, get().limits, mine.signal);
     }
   } catch (error) {
     wallError = words(error);
   }
-  if (asked === control && mine === drawing) set({ wall, wallError, wallOf: problem });
+  if (asked === design && drawing === mine) set({ wall, wallError, wallOf: problem });
 }
 
 export function setLimits(limits: Limits | null): void {
   set({ limits });
-  const { problem } = get();
-  if (problem && asked) void drawWall(problem, asked);
+  clearTimeout(redrawing);
+  redrawing = setTimeout(() => {
+    const { problem } = get();
+    if (problem && asked) void drawWall(problem, asked);
+  }, 250);
 }
 
 let following = false;

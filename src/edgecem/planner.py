@@ -18,7 +18,7 @@ import json
 import math
 import platform as machine
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from pathlib import Path
@@ -32,7 +32,7 @@ from edgecem.cad import load_mesh
 from edgecem.constants import wavelength
 from edgecem.installed import InstalledResult, _ray_origins, install
 from edgecem.interop.touchstone import write_touchstone
-from edgecem.materials import Material, material, wall_of
+from edgecem.materials import Material, material, materials_in, wall_of
 from edgecem.mesh import Mesh, clearance, encloses, merge
 from edgecem.mom import estimate_memory, physical_memory
 from edgecem.primitives import box, cylinder, plate, sphere, strip_dipole, vivaldi
@@ -227,6 +227,11 @@ class Geometry:
     radome: Radome | None
     platform: Mesh | None
     facts: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def materials(self) -> list[Material]:
+        """The materials of the radome as they were read, whatever has become of their files."""
+        return [] if self.radome is None else materials_in(self.radome.stack)
 
 
 def _memory_limit_gb(p: Problem) -> float:
@@ -545,8 +550,9 @@ def plan(problem: Problem | dict[str, Any]) -> Plan:
     refused = _pre_mesh_refusal(p)
     if refused is not None:
         return refused
-    digest = problem_hash(p)  # now, because a platform file may change or go away later
     geometry = build_geometry(p)
+    # now, because a file may change or go away later, and with the materials as they were read
+    digest = problem_hash(p, geometry.materials)
     walls: list[Method | None] = [None]
     if p.radome is not None:
         walls = [_local_wall(p.radome, geometry.facts["longest_wavelength_m"]), SHEET]
@@ -756,7 +762,7 @@ def _notes(p: Problem, g: Geometry) -> tuple[str, ...]:
         )
     known = [
         m.name + (" (not stated)" if m.eps_r_error is None else f" ({100 * m.eps_r_error:.2g}%)")
-        for m in _materials(p)
+        for m in g.materials
     ]
     if known:
         notes.append(
@@ -845,7 +851,7 @@ def run(
         "plan": work.to_dict(),
         "results": rows,
         "definitions": DEFINITIONS,
-        "materials": [m.to_dict() for m in _materials(p)],
+        "materials": [m.to_dict() for m in work.geometry.materials],
         "problem_sha256": work.problem_sha256,
         "software": {
             "python": machine.python_version(),
@@ -859,13 +865,18 @@ def run(
     return outcome
 
 
-def problem_hash(problem: Problem) -> str:
-    """SHA-256 of a problem, including its platform file and the values of its materials."""
+def problem_hash(problem: Problem, materials: Sequence[Material] | None = None) -> str:
+    """SHA-256 of a problem, including its platform file and the values of its materials.
+
+    ``materials`` are those of the radome, if they have been read already.
+    """
     text = json.dumps(problem.to_dict(), sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(text.encode())
     if problem.platform is not None and problem.platform.shape == "file" and problem.platform.path:
         digest.update(Path(problem.platform.path).read_bytes())
-    for m in _materials(problem):  # a file, or a library entry that a later version may change
+    for m in (
+        _materials(problem) if materials is None else materials
+    ):  # a file, or a library entry that a later version may change
         digest.update(json.dumps(m.to_dict(), sort_keys=True).encode())
     return digest.hexdigest()
 
@@ -953,9 +964,8 @@ def _describe(work: Plan, solved: _Solved, caught: list[str]) -> dict[str, Any]:
     p, full = work.problem, solved.full
     balance = full.power_balance()
     failed = []
-    lossless = p.radome is None or all(
-        x.loss_tangent == 0 for x in wall_of(p.radome.layers).at(full.frequency)
-    )
+    wall = work.geometry.radome
+    lossless = wall is None or all(x.loss_tangent == 0 for x in wall.stack.at(full.frequency))
     # full-wave balances to a fraction of a percent; PO and the wall model do not conserve exactly
     slack = 0.02
     slack += 0.03 if isinstance(_inner(full), RadomeResult) else 0.0

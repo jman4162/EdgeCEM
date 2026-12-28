@@ -10,12 +10,14 @@ from typing import Any
 import numpy as np
 
 from edgecem import planner
-from edgecem.materials import LIBRARY, Material, MaterialLayer, wall_of
+from edgecem.layers import LayerStack
+from edgecem.materials import LIBRARY, Material, materials_in, wall_of
 from edgecem.problem import LayerSpec
 from edgecem.tolerance import Tolerance, wall_spread
 
 _MAX_WALL_LAYERS = 100
 _MAX_WALL_POINTS = 1000
+_MAX_SPREAD = 20_000  # layers x frequencies x angles, each of about 1500 walls: some seconds
 _WALL_LOSS_FLOOR = 1e-15  # 300 dB cap so opaque walls stay finite in JSON
 
 EXAMPLE: dict[str, Any] = {
@@ -83,12 +85,32 @@ def capabilities() -> dict[str, Any]:
             "a platform reflecting back into the array, unless it is solved in full",
         ],
         "materials": [
-            {k: v for k, v in m.to_dict().items() if k != "rows"}
+            _facts(m)
             | {"at_middle": dict(zip(("eps_r", "loss_tangent"), m.at(_middle(m)), strict=True))}
             for m in LIBRARY.values()
         ],
         "example_problem": EXAMPLE,
     }
+
+
+def _facts(m: Material) -> dict[str, Any]:
+    """A material without its table, which can be 10,000 rows long."""
+    return {k: v for k, v in m.to_dict().items() if k != "rows"}
+
+
+def brief(summary: dict[str, Any]) -> dict[str, Any]:
+    """A run's summary as a reply. The tables of its materials stay in summary.json."""
+    materials = [{k: v for k, v in m.items() if k != "rows"} for m in summary["materials"]]
+    return {**summary, "materials": materials}
+
+
+def check_spread(stack: LayerStack, frequencies: int, angles: int) -> None:
+    """Refuse to vary a wall so often that nobody would wait for it."""
+    if len(stack.layers) * frequencies * angles > _MAX_SPREAD:
+        raise ValueError(
+            "with a tolerance, layers times frequencies times angles must not exceed "
+            f"{_MAX_SPREAD:,}; ask for fewer frequencies or angles"
+        )
 
 
 def _middle(m: Material) -> float:
@@ -117,6 +139,8 @@ def wall_response(
     if not all(math.isfinite(a) and 0 <= a <= 89 for a in incidence_deg):
         raise ValueError("incidence_deg must lie between 0 and 89")
     stack = wall_of(layers)
+    if tolerance is not None:
+        check_spread(stack, len(frequencies_hz), len(incidence_deg))
     cosines = np.cos(np.radians(incidence_deg))
     rows = []
     for f in frequencies_hz:
@@ -135,10 +159,10 @@ def wall_response(
             for i, a in enumerate(incidence_deg)
         ]
     out: dict[str, Any] = {"thickness_m": stack.thickness, "response": rows}
-    used = {x.material.name: x.material for x in stack.layers if isinstance(x, MaterialLayer)}
+    used = materials_in(stack)
     if used:
-        out["materials"] = [m.to_dict() for m in used.values()]
-        beyond = [m.gap(f) for m in used.values() for f in frequencies_hz if not m.covers(f)]
+        out["materials"] = [_facts(m) for m in used]
+        beyond = [m.gap(f) for m in used for f in frequencies_hz if not m.covers(f)]
         if beyond:
             out["status"] = "suspect"
             out["warnings"] = [f"{text}; the nearest value is used" for text in beyond]
@@ -157,5 +181,7 @@ def wall_response(
             "walls_computed": s.walls,
             "meaning": "extremes found when every layer lies anywhere within its limits, "
             "independently of the others; limits left out are those of the material",
+            "search": f"{'all' if s.every_corner else 'only part of the'} combinations of the limits, "
+            "and walls drawn at random between them",
         }
     return out

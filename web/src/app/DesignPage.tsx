@@ -270,6 +270,7 @@ function Wall() {
               value={limits.thickness_m}
               {...small}
               least={0}
+              aside
               onChange={(thickness_m) => setLimits({ ...limits, thickness_m })}
             />
             <NumberField
@@ -278,6 +279,7 @@ function Wall() {
               scale={0.01}
               unit="%"
               least={0}
+              aside
               onChange={(eps_r) => setLimits({ ...limits, eps_r })}
             />
             <p className="note">

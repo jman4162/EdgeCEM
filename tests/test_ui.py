@@ -158,9 +158,10 @@ def test_bad_requests_are_refused(client):
     layer = [{"thickness_m": 0.003, "eps_r": 3}]
     for more in (
         {"tolerance": 3},
-        {"tolerance": {"thickness": "x"}},
+        {"tolerance": {"thickness_m": "x"}},
         {"tolerance": {"width": 1}},
-        {"tolerance": {"thickness": 1.0}},
+        {"tolerance": {"thickness_m": 1.0}},
+        {"tolerance": {"thickness_m": 1e-4}, "frequencies_hz": [1e10] * 100, "layers": layer * 3},
         {"frequencies_hz": ["x"]},
         {"frequencies_hz": [-1]},
         {"layers": [{"thickness_m": 0.003, "material": "../x.csv"}]},
@@ -321,7 +322,7 @@ def test_plans_at_the_same_time_all_answer(client):
 
 def test_the_wall_is_the_one_the_library_computes(client):
     layers = [{"thickness_m": 0.0068, "material": "quartz_cyanate"}]
-    ask = {"layers": layers, "frequencies_hz": [9e9, 10e9], "tolerance": {"thickness": 1e-4}}
+    ask = {"layers": layers, "frequencies_hz": [9e9, 10e9], "tolerance": {"thickness_m": 1e-4}}
     reply = client.post("/api/wall", json=ask).json()
     want = wall_response([LayerSpec(**x) for x in layers], [9e9, 10e9], [0, 60], Tolerance(1e-4))[
         "response"
@@ -332,3 +333,51 @@ def test_the_wall_is_the_one_the_library_computes(client):
         assert got["low"]["tm"][i] == pytest.approx(row["loss_tm_low_db"], abs=1e-12)
         assert got["high"]["te"][i] == pytest.approx(row["loss_te_high_db"], abs=1e-12)
     assert reply["rows"][1]["layers"][0]["loss_tangent"] == 0.004
+
+
+def test_a_newer_wall_chart_ends_an_older_one_of_the_same_page(client, monkeypatch):
+    started, newer = threading.Event(), threading.Event()
+    real, asked = server.wall_spread, []
+
+    def slow(stack, f, *rest):
+        asked.append(f)
+        if f == 9e9:
+            started.set()
+            assert newer.wait(10)
+            time.sleep(0.2)  # until the newer request has said that it is there
+        return real(stack, f, *rest)
+
+    monkeypatch.setattr(server, "wall_spread", slow)
+    ask = {"layers": [{"thickness_m": 0.003, "eps_r": 3}], "page": "one"}
+    old = []
+    thread = threading.Thread(
+        target=lambda: old.append(
+            client.post("/api/wall", json=ask | {"frequencies_hz": [9e9, 9.5e9]})
+        )
+    )
+    thread.start()
+    assert started.wait(10)
+    newer.set()
+    new = client.post("/api/wall", json=ask | {"frequencies_hz": [10e9]})
+    thread.join()
+    assert new.status_code == 200
+    assert old[0].status_code == 400
+    assert "newer design" in old[0].json()["error"]
+    assert asked == [9e9, 10e9]  # the old one's second frequency was never computed
+
+
+def test_a_run_shown_again_names_its_material_file(client, tmp_path):
+    folder = tmp_path / "materials"
+    folder.mkdir()
+    (folder / "mine.csv").write_text(
+        "frequency_hz,eps_r,loss_tangent\n8e9,3.3,0.004\n12e9,3.3,0.004\n"
+    )
+    radome = EXAMPLE["radome"] | {
+        "layers": [{"thickness_m": 0.0009, "material": "materials/mine.csv"}]
+    }
+    problem = SMALL | {"radome": radome}
+    client.post("/api/runs", json={"problem": problem, "run_id": "own"})
+    assert wait(client, "own")["state"] == "finished"
+    shown = client.get("/api/runs/own/view").json()["run"]["problem"]["radome"]["layers"][0]
+    assert shown["material"] == "materials/mine.csv"
+    assert str(tmp_path) not in client.get("/api/runs/own/report").text

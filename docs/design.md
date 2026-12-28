@@ -150,12 +150,16 @@ all layers, and for constants it returns them as they are.
   the result as suspect, and wall maps stop there.
 - Library values were read from the printed tables, not from recognised text, which had two losses wrong
   by a factor of ten. Where the source has a second method or laboratory, the stated error covers it.
-- `summary.json` holds the full table of each material used, and the hash of a problem includes it.
+- `summary.json` holds the full table of each material used, as it was read when the problem was planned, and
+  the hash of a problem includes it. Replies to agents leave the table out.
 - The expected error of a run is that of the solvers. The uncertainty of a material comes on top, and the
   plan says so.
 
-`tolerance.wall_spread` computes all combinations of the limits and 1000 walls between them. The limits alone
-are not enough: a tuned wall has its lowest loss inside the range.
+`tolerance.wall_spread` computes walls at the limits and 1000 walls drawn at random between them. The limits
+alone are not enough: a tuned wall has its lowest loss inside the range. Up to nine uncertain values give all
+their combinations. With more, it takes 512 combinations at random and those the slopes at the nominal wall point
+to, and the reply says that the search was partial. All walls are solved together, and phases are added factor by
+factor, so a change of more than half a turn is reported as such.
 
 ## Local app
 

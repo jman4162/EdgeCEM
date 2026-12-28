@@ -21,7 +21,7 @@ from edgecem.problem import LayerSpec, Problem
 from edgecem.render import render
 from edgecem.report import write_report
 from edgecem.tolerance import Tolerance
-from edgecem.tools import EXAMPLE, capabilities, wall_response  # noqa: F401 - as in 0.1
+from edgecem.tools import EXAMPLE, brief, capabilities, wall_response  # noqa: F401 - as in 0.1
 from edgecem.workspace import Runs, Workspace
 
 if TYPE_CHECKING:
@@ -122,7 +122,7 @@ def register_tools(
             folder = runs.folder(run_id)
             # one solve at a time: each may use half the machine's memory
             with jobs.hold(run_id, folder), solver_slot():
-                return planner.run(runs.localize(problem), folder).summary
+                return brief(planner.run(runs.localize(problem), folder).summary)
 
         return await _guard(work)
 
@@ -235,7 +235,7 @@ def register_tools(
         tolerance: Annotated[
             Tolerance | None,
             Field(
-                description="Limits either way on every layer: thickness in metres, eps_r as a "
+                description="Limits either way on every layer: thickness_m in metres, eps_r as a "
                 "fraction, loss_tangent as a difference. Adds the extremes of loss and phase."
             ),
         ] = None,

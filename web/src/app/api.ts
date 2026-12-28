@@ -49,6 +49,8 @@ export interface MaterialInfo {
   name: string;
   low_hz: number;
   high_hz: number;
+  /** Its values in the middle of that range. */
+  at_middle: { eps_r: number; loss_tangent: number };
   eps_r_error: number | null;
   source: string;
   note: string;
@@ -162,7 +164,9 @@ export class Api {
       {
         layers,
         frequencies_hz,
-        tolerance: tolerance && { thickness: tolerance.thickness_m, eps_r: tolerance.eps_r },
+        // no limit on the loss tangent, since the page speaks of the other two only
+        tolerance: tolerance && { ...tolerance, loss_tangent: 0 },
+        page: PAGE,
       },
       signal,
     );

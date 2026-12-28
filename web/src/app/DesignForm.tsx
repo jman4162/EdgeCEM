@@ -293,18 +293,21 @@ interface LayerProps {
 const OWN = '';
 
 function LayerFields({ layer, n, long, only, onChange, onRemove }: LayerProps) {
-  const { materials, wall } = useApp();
+  const { materials, wall, wallOf, wallError, problem } = useApp();
   const known = materials.find((m) => m.name === layer.material);
-  const last = wall?.rows[wall.rows.length - 1];
+  // the chart of an earlier design may have another material in this place
+  const last = wallOf === problem ? wall?.rows[wall.rows.length - 1] : undefined;
   const now = last?.layers[n - 1];
+  // without a chart, because the material does not reach this frequency, take its middle
+  const own = now ?? (wallOf === problem && wallError ? known?.at_middle : undefined);
   const choose = (name: string): void => {
     const { thickness_m } = layer;
     if (name !== OWN) onChange({ thickness_m, material: name });
-    else
+    else if (own)
       onChange({
         thickness_m,
-        eps_r: +(now?.eps_r ?? 3).toFixed(3),
-        loss_tangent: +(now?.loss_tangent ?? 0.01).toFixed(4),
+        eps_r: +own.eps_r.toFixed(3),
+        loss_tangent: +own.loss_tangent.toPrecision(3),
       });
   };
   return (
@@ -317,7 +320,9 @@ function LayerFields({ layer, n, long, only, onChange, onRemove }: LayerProps) {
           value={layer.material ?? OWN}
           onChange={(e) => choose(e.target.value)}
         >
-          <option value={OWN}>Own values</option>
+          <option value={OWN} disabled={layer.material !== undefined && !own}>
+            Own values
+          </option>
           {layer.material && !known && <option value={layer.material}>{layer.material}</option>}
           {materials.map((m) => (
             <option key={m.name} value={m.name}>

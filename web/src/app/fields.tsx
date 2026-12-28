@@ -14,9 +14,11 @@ interface TextProps {
   take: (text: string) => string | null;
   unit?: string;
   wide?: boolean;
+  /** Not part of the design, so that wrong text here is no reason to refuse to solve it. */
+  aside?: boolean;
 }
 
-export function TextField({ label, name, shown, take, unit, wide }: TextProps) {
+export function TextField({ label, name, shown, take, unit, wide, aside }: TextProps) {
   const id = useId();
   const [typed, setTyped] = useState<{ text: string; fault: string | null; over: string } | null>(
     null,
@@ -25,9 +27,10 @@ export function TextField({ label, name, shown, take, unit, wide }: TextProps) {
   const draft = typed && (typed.fault === null || typed.over === shown) ? typed : null;
   const fault = draft?.fault ?? null;
   useEffect(() => {
+    if (aside) return;
     report(id, fault !== null);
     return () => report(id, false);
-  }, [id, fault]);
+  }, [id, fault, aside]);
   return (
     <div className={wide ? 'field wide' : 'field'}>
       <label htmlFor={id}>{label}</label>
@@ -75,6 +78,7 @@ interface NumberProps {
   least?: number;
   above?: number;
   whole?: boolean;
+  aside?: boolean;
   onChange: (value: number) => void;
 }
 
@@ -86,6 +90,7 @@ export function NumberField(props: NumberProps) {
       shown={show(value / scale)}
       unit={props.unit}
       name={props.name}
+      aside={props.aside}
       take={(text) => {
         const typed = parse(text);
         if (typed === null) return 'Type a number';

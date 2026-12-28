@@ -123,6 +123,7 @@ def _run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     from edgecem import planner
     from edgecem.bundle import check_fields
     from edgecem.jobs import solver_slot, stop_with_parent
+    from edgecem.tools import brief
 
     work = _make_plan(args.problem)
     if not work.feasible:
@@ -137,7 +138,7 @@ def _run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     with solver_slot(_say):
         outcome = planner.run(work, args.out, progress=_say, fields=args.fields)
     _say(f"wrote {args.out}: {outcome.label}")
-    return (OK if outcome.status == "ok" else SUSPECT), outcome.summary
+    return (OK if outcome.status == "ok" else SUSPECT), brief(outcome.summary)
 
 
 def _number(text: str) -> bool:
@@ -189,7 +190,7 @@ def _wall(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             tolerance = Tolerance(limits[0], *limits[1:])
         reply = wall_response(layers, frequencies, args.incidence_deg, tolerance)
         return SUSPECT if reply.get("status") == "suspect" else OK, reply
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, OSError) as error:
         raise _InputError(str(error)) from error
 
 
@@ -287,7 +288,8 @@ def _parser() -> argparse.ArgumentParser:
         "--tolerance",
         metavar="THICKNESS_M[,EPS_R_FRACTION[,LOSS_TANGENT]]",
         help="also give the extremes of loss and phase when every layer may be off by this much "
-        "either way; what is left out is the uncertainty stated by the layer's material",
+        "either way; a limit on eps_r or loss tangent that is left out is the uncertainty stated by the "
+        "layer's material",
     )
     sub = command("render", _render, "draw a run folder as a PNG that carries its label")
     sub.add_argument("folder", type=Path, help="folder written by 'edgecem run'")

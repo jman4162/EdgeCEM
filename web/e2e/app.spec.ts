@@ -135,6 +135,26 @@ test('a material brings its values, and is refused where it has none', async ({ 
   await expect(page.getByRole('button', { name: 'Solve' })).toBeDisabled();
 });
 
+test('own values start from the material that was chosen, also beyond its data', async ({
+  page,
+}) => {
+  await open(page);
+  await field(page, 'Frequencies').fill('30');
+  await page.getByLabel('Material of layer 2').selectOption('rohacell_31_hf');
+  await expect(verdict(page)).toContainText('rohacell_31_hf is known from');
+  await page.getByLabel('Material of layer 2').selectOption({ label: 'Own values' });
+  await expect(page.getByLabel('Permittivity of layer 2')).toHaveValue(/^1\.0/);
+});
+
+test('a limit that makes no sense does not keep the design from being solved', async ({ page }) => {
+  await open(page);
+  await expect(verdict(page)).toContainText('Can be solved');
+  await page.getByText('Show what manufacturing limits do').click();
+  await field(page, 'Each thickness, either way').fill('');
+  await expect(page.getByText('Type a number')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Solve' })).toBeEnabled();
+});
+
 test('nothing is cut off on a phone, and the whole radome is in the picture', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page);

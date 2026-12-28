@@ -8,14 +8,14 @@ import warnings
 import numpy as np
 import pytest
 
-from edgecem import planner
+from edgecem import cli, planner
 from edgecem.bundle import wall_loss
 from edgecem.layers import Layer, LayerStack
 from edgecem.materials import LIBRARY, Material, MaterialLayer, material, wall_of
 from edgecem.problem import LayerSpec, Problem
 from edgecem.results import AccuracyWarning
 from edgecem.tolerance import Tolerance, wall_spread
-from edgecem.tools import EXAMPLE, capabilities, wall_response
+from edgecem.tools import EXAMPLE, brief, capabilities, wall_response
 from edgecem.workspace import Runs, Workspace
 
 COS = np.cos(np.radians([0.0, 30.0, 60.0]))
@@ -322,3 +322,108 @@ def test_limits_that_make_no_wall_are_refused(limits, why):
     for bad in ((-1.0,), (0.0, 1.0), (0.0, 0.1, math.nan)):
         with pytest.raises(ValueError, match="tolerance"):
             Tolerance(*bad)
+
+
+def test_more_than_a_few_uncertain_values_still_reach_their_limits_together():
+    # a graded wall whose loss grows with every thickness and loss tangent at once
+    wall = LayerStack([Layer(0.4e-3, 1.0 + 0.01 * i, 0.02) for i in range(8)])
+    limits = Tolerance(1e-4, 0.0, 0.005)
+    s = wall_spread(wall, 10e9, [1.0], limits)
+    assert not s.every_corner
+    worst = LayerStack([Layer(0.5e-3, 1.0 + 0.01 * i, 0.025) for i in range(8)])
+    want = worst.transmission_loss_db(10e9, [1.0])[0, 0]
+    assert s.loss_high_db[0, 0] == pytest.approx(want, rel=1e-6)
+    layers = [LayerSpec(x.thickness, x.eps_r, x.loss_tangent) for x in wall.layers]
+    assert "only part" in wall_response(layers, [10e9], [0], limits)["tolerance"]["search"]
+    assert "all combi" in wall_response(layers[:2], [10e9], [0], limits)["tolerance"]["search"]
+
+
+def test_a_change_of_phase_beyond_half_a_turn_is_not_wrapped():
+    d, k = 12e-3, 2 * np.pi * 94e9 / 299792458.0
+    s = wall_spread(LayerStack([Layer(d, 3.3)]), 94e9, [1.0], Tolerance(1e-3, 0.1))
+
+    def delay(d, eps):  # the path through the wall, without the echoes inside it
+        return -k * d * (math.sqrt(eps) - 1)
+
+    most = delay(d + 1e-3, 3.63) - delay(d, 3.3)
+    assert most < -np.pi
+    assert s.phase_low[0, 0] == pytest.approx(most, abs=2 * math.asin(0.31**2))
+    assert s.phase_high[0, 0] > np.pi
+
+
+def test_many_walls_together_match_one_at_a_time():
+    wall = wall_of([LayerSpec(**x) for x in SANDWICH])
+    s = wall_spread(wall, 10e9, COS, Tolerance(0.0, 0.0, 0.0))
+    w = wall.response(10e9, COS)
+    want = -20 * np.log10(np.abs(np.stack([w.t_te, w.t_tm])))
+    assert np.abs(s.loss_db - want).max() < 1e-12
+
+
+def test_a_search_nobody_would_wait_for_is_refused():
+    layers = [LayerSpec(1e-3, 3.0, 0.01)] * 3
+    with pytest.raises(ValueError, match="fewer frequencies or angles"):
+        wall_response(layers, [1e9 * (1 + i / 100) for i in range(1000)], range(10), Tolerance())
+    assert len(wall_response(layers, [1e9, 2e9], [0], Tolerance(1e-5))["response"]) == 2
+
+
+def test_a_misspelled_limit_is_not_taken_for_none():
+    pydantic = pytest.importorskip("pydantic")
+    read = pydantic.TypeAdapter(Tolerance).validate_python
+    assert read({"thickness_m": 1e-4}) == Tolerance(1e-4)
+    with pytest.raises(pydantic.ValidationError, match="thickness"):
+        read({"thickness": 1e-4})
+
+
+def test_materials_that_share_a_name_are_both_checked(tmp_path):
+    head = "# name: skin\nfrequency_hz,eps_r,loss_tangent\n"
+    layers = []
+    for folder, low, high in (("a", 8e9, 12e9), ("b", 2e9, 40e9)):
+        (tmp_path / folder).mkdir()
+        path = tmp_path / folder / "skin.csv"
+        path.write_text(f"{head}{low},3.3,0.004\n{high},3.3,0.004\n")
+        layers.append(LayerSpec(1e-3, material=str(path)))
+    with pytest.warns(AccuracyWarning):
+        reply = wall_response(layers, [20e9], [0])
+    assert reply["status"] == "suspect"
+    assert len(reply["materials"]) == 2
+
+
+def test_a_run_keeps_the_material_it_was_planned_with(tmp_path):
+    path = tmp_path / "m.csv"
+    head = "frequency_hz,eps_r,loss_tangent\n"
+    path.write_text(head + "8e9,3.3,0.004\n12e9,3.3,0.004\n")
+    small = {"array": EXAMPLE["array"] | {"nx": 2, "ny": 2}, "scan": {"theta_deg": [0]}}
+    work = planner.plan(with_layers({"thickness_m": 1e-3, "material": str(path)}, **small))
+    path.unlink()  # or changed, while the run waits its turn
+    summary = planner.run(work, tmp_path / "run").summary
+    assert summary["materials"][0]["rows"] == [[8e9, 3.3, 0.004], [12e9, 3.3, 0.004]]
+    assert summary["problem_sha256"] == work.problem_sha256
+    assert "rows" not in brief(summary)["materials"][0]
+    assert "rows" in summary["materials"][0]
+
+
+def test_a_file_saved_by_a_spreadsheet_reads_the_same(tmp_path):
+    plain, saved = tmp_path / "plain.csv", tmp_path / "saved.csv"
+    plain.write_text(
+        "# name: skin\n# source: Smith, 2010, table 3\n# eps_r_error: 0.01\n"
+        "frequency_hz,eps_r,loss_tangent\n8e9,3.3,0.004\n"
+    )
+    saved.write_text(
+        '# name: skin,,\n"# source: Smith, 2010, table 3",,\n# eps_r_error: 0.01,,\n'
+        "frequency_hz,eps_r,loss_tangent\n8.00E+09,3.3,0.004\n,,\n"
+    )
+    a, b = Material.from_csv(plain), Material.from_csv(saved)
+    assert a == b
+    assert b.source == "Smith, 2010, table 3"
+
+
+def test_a_row_carried_to_where_it_would_be_lighter_than_air_is_refused():
+    Material("foam", [2e9], [1.05], [0.04], high_hz=6e9)
+    with pytest.raises(ValueError, match="'foam' would have an eps_r below 1 at 18 GHz"):
+        Material("foam", [2e9], [1.05], [0.04], high_hz=18e9)
+
+
+def test_a_missing_material_file_is_wrong_input_and_no_crash(capsys):
+    code = cli.main(["wall", "--layer", "0.001,none.csv", "--frequencies-hz", "10e9"])
+    assert code == cli.BAD_INPUT
+    assert "none.csv" in capsys.readouterr().err

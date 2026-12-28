@@ -100,6 +100,11 @@ class Material:
         values = (name, f, e, t, low, high, eps_r_error, loss_tangent_error, source, note)
         for key, value in zip(self.__dataclass_fields__, values, strict=True):
             object.__setattr__(self, key, value)
+        if len(f) == 1 and low < high and self._wideband(high)[0] < 1:
+            raise ValueError(
+                f"material {name!r} would have an eps_r below 1 at {high / 1e9:g} GHz, carried there "
+                f"from its one row at {f[0] / 1e9:g} GHz; give more rows, or a lower high_hz"
+            )
 
     def covers(self, frequency: float) -> bool:
         """Whether ``frequency`` lies in the range the numbers were given for."""
@@ -150,13 +155,16 @@ class Material:
         rows = []
         with path.open(encoding="utf-8-sig", newline="") as file:
             for number, line in enumerate(file, 1):
-                text = line.strip()
-                if text.startswith("#"):
-                    key, colon, value = text[1:].partition(":")
+                # spreadsheets put quotes around a comment and commas after every short row
+                cells = next(csv.reader([line.strip()]), [])
+                while cells and not cells[-1].strip():
+                    cells.pop()
+                if cells and cells[0].startswith("#"):
+                    key, colon, value = ",".join(cells)[1:].partition(":")
                     if colon and key.strip() in _KEYS:
                         facts[key.strip()] = value.strip()
-                elif text:
-                    rows.append((number, next(csv.reader([text]))))
+                elif cells:
+                    rows.append((number, cells))
                 if len(rows) > _MAX_ROWS:
                     raise ValueError(f"{path.name} has more than {_MAX_ROWS} rows")
         if not rows or [c.strip() for c in rows[0][1]] != _COLUMNS:
@@ -244,6 +252,11 @@ def wall_of(layers: Sequence[LayerSpec]) -> LayerStack:
         else:
             out.append(Layer(x.thickness_m, x.eps_r, x.loss_tangent or 0.0))
     return LayerStack(out)
+
+
+def materials_in(stack: LayerStack) -> list[Material]:
+    """The materials of a wall, each once. Two that share a name stay apart."""
+    return list(dict.fromkeys(x.material for x in stack.layers if isinstance(x, MaterialLayer)))
 
 
 _NIST = "NIST Technical Note 1520 (Baker-Jarvis et al., 2001), "

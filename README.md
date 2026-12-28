@@ -229,7 +229,8 @@ edgecem wall --layer 0.0068,quartz_cyanate --frequencies-hz 10e9 --tolerance 1e-
 ```
 
 This adds the lowest and highest loss and phase found when every layer may be 0.1 mm thicker or thinner and
-its permittivity off by the uncertainty of the material. `--tolerance 1e-4,0.02` sets 2% instead.
+its permittivity and loss tangent off by the uncertainty of the material. `--tolerance 1e-4,0.02,0.001` sets
+2% and 0.001 instead.
 
 ## Use it from an AI agent
 
