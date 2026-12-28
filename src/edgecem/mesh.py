@@ -423,18 +423,21 @@ def clearance(a: Mesh, b: Mesh) -> float:
     ib = np.array([j for x in near for j in x], dtype=np.int64)
     if len(ia) == 0:
         return rough
-    ta, tb = a.corners[ia], b.corners[ib]
+    # no pair is closer than its middles less the sizes of both triangles, so once that exceeds the
+    # smallest distance found, the rest cannot matter
+    size_a, size_b = (
+        np.linalg.norm(m.corners - m.centroids[:, None], axis=2).max(axis=1) for m in (a, b)
+    )
+    least = np.linalg.norm(a.centroids[ia] - b.centroids[ib], axis=1) - size_a[ia] - size_b[ib]
+    order = np.argsort(least)
     best = rough
-    for points_of, triangle in ((ta, tb), (tb, ta)):
-        for i in range(3):
-            best = min(best, float(_point_triangle(points_of[:, i], triangle).min()))
-            if np.any(_segment_hits(points_of[:, i], points_of[:, (i + 1) % 3], triangle)):
-                return 0.0
-    for i in range(3):
-        p0, p1 = ta[:, i], ta[:, (i + 1) % 3]
-        for j in range(3):
-            q0, q1 = tb[:, j], tb[:, (j + 1) % 3]
-            best = min(best, float(_segment_segment_interior(p0, p1, q0, q1).min()))
+    for start in range(0, len(order), 20_000):
+        if least[order[start]] > best:
+            break
+        pick = order[start : start + 20_000]
+        best = min(best, _pair_distance(a.corners[ia[pick]], b.corners[ib[pick]]))
+        if best == 0:
+            break
     return 0.0 if best <= 1e-12 * max(reach, 1.0) else best
 
 
@@ -468,6 +471,22 @@ def _consistent_orientation(tris: IntArray) -> IntArray:
     out = tris.copy()
     out[flipped == 1] = out[flipped == 1, ::-1]
     return out
+
+
+def _pair_distance(ta: FloatArray, tb: FloatArray) -> float:
+    """Smallest distance within pairs of triangles; zero when a pair crosses."""
+    best = np.inf
+    for points_of, triangle in ((ta, tb), (tb, ta)):
+        for i in range(3):
+            best = min(best, float(_point_triangle(points_of[:, i], triangle).min()))
+            if np.any(_segment_hits(points_of[:, i], points_of[:, (i + 1) % 3], triangle)):
+                return 0.0
+    for i in range(3):
+        p0, p1 = ta[:, i], ta[:, (i + 1) % 3]
+        for j in range(3):
+            q0, q1 = tb[:, j], tb[:, (j + 1) % 3]
+            best = min(best, float(_segment_segment_interior(p0, p1, q0, q1).min()))
+    return best
 
 
 def _segment_segment_interior(
