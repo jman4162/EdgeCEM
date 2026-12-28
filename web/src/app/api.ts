@@ -24,7 +24,7 @@ export interface Planned {
   plan: PlanReply;
   /** Why this run could not save near fields, if so. */
   fields_refused: string | null;
-  meshes: { array: MeshData; radome?: RadomeMesh; platform?: MeshData };
+  meshes: { array: MeshData; radome?: RadomeMesh | null; platform?: MeshData | null };
 }
 
 export interface RunRow {

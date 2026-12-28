@@ -29,7 +29,7 @@ function extent(points: ArrayLike<number>): Extent {
 
 /** A window that holds the antenna and radome whole, and of a large platform the near part. */
 export function windowFor(meshes: View['meshes']): Window2d {
-  const parts = [meshes.array, meshes.radome].filter((m) => m !== undefined);
+  const parts = [meshes.array, meshes.radome].filter((m) => m != null);
   const all = parts.map((m) => extent(m.vertices.data));
   let r = Math.max(...all.map((e) => e.r));
   let low = Math.min(...all.map((e) => e.low));

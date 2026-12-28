@@ -93,8 +93,8 @@ export interface View extends Labels {
   notes: string[];
   software: Record<string, string>;
   problem_sha256: string;
-  meshes: { array: MeshData; radome?: RadomeMesh; platform?: MeshData };
-  wall?: WallResponse;
+  meshes: { array: MeshData; radome?: RadomeMesh | null; platform?: MeshData | null };
+  wall?: WallResponse | null;
   frequencies: FrequencyData[];
 }
 
