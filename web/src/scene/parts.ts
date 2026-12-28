@@ -10,6 +10,15 @@ export const surface = (m: Pick<MeshData, 'vertices' | 'triangles'>): Surface =>
   triangles: m.triangles.data,
 });
 
+/** The part of a mesh with one tag, such as an antenna at one position of its gimbal. */
+export function tagged(m: MeshData, tag: number): Surface {
+  const kept: number[] = [];
+  for (let i = 0; i < m.tags.data.length; i++) {
+    if (m.tags.data[i] === tag) kept.push(...Array.from(m.triangles.data.slice(3 * i, 3 * i + 3)));
+  }
+  return { vertices: m.vertices.data, triangles: Uint32Array.from(kept) };
+}
+
 interface Extent {
   /** Farthest from the axis through the antenna. */
   r: number;
@@ -45,17 +54,22 @@ export function windowFor(meshes: View['meshes']): Window2d {
   return { a: [-r - edge, r + edge], b: [low - edge, high + edge] };
 }
 
-/** Without a window to fill, the camera holds what is drawn. */
+/**
+ * Without a window to fill, the camera holds what is drawn. `position` picks one of the places
+ * where a gimbal puts the antenna; its mesh holds them all.
+ */
 export function drawParts(
   stage: Stage,
   meshes: View['meshes'],
   wavelength: number,
   phiDeg: number,
   window?: Window2d,
+  position?: number,
 ): void {
   const { array, radome, platform } = meshes;
   stage.setFrame(wavelength, phiDeg, window ?? windowFor(meshes));
-  stage.setSolid('array', surface(array), 'metal');
+  const antenna = position === undefined ? surface(array) : tagged(array, position);
+  stage.setSolid('array', antenna, 'metal');
   if (platform) stage.setSolid('platform', surface(platform), 'body');
   else stage.drop('platform');
   if (!radome) {

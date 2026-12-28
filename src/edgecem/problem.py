@@ -100,7 +100,7 @@ class ApertureSpec:
 
 @dataclass(frozen=True)
 class NearFieldSpec:
-    """An antenna known by its electric and magnetic field on a surface in front of or around it."""
+    """An antenna known by its electric and magnetic field on a closed surface around it."""
 
     __pydantic_config__: ClassVar[dict[str, str]] = _STRICT
     path: str = _about(

@@ -23,7 +23,7 @@ from edgecem.primitives import plate, revolve
 from edgecem.results import ComplexArray, FloatArray
 from edgecem.sources import PointSources
 
-_SPACING = 0.25  # wavelengths between sources; the near field half a wavelength away holds to 0.1%
+SPACING = 0.125  # wavelengths between sources; the field holds to 2% from 1.5 times that distance
 
 
 @dataclass(frozen=True)
@@ -110,7 +110,7 @@ class Aperture:
         weights of 1/2, which is unit total power, radiate half a watt.
         """
         k = wavenumber(frequency)
-        xy, area, field = self.samples(spacing or _SPACING * wavelength(frequency))
+        xy, area, field = self.samples(spacing or SPACING * wavelength(frequency))
         points = np.column_stack([xy, np.zeros(len(xy))])
         turn = np.radians(self.polarization_deg)
         e: FloatArray = (area * field)[:, None] * [np.cos(turn), np.sin(turn), 0.0]

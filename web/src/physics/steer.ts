@@ -4,7 +4,7 @@
  */
 
 import type { NdArray } from '../data/decode';
-import type { Cut, Pattern, Plane } from '../data/types';
+import type { Cut, Pattern, Plane, Position } from '../data/types';
 
 const C0 = 299792458;
 const ETA0 = 1.25663706127e-6 * C0; // as in src/edgecem/constants.py
@@ -37,6 +37,31 @@ export function steeringWeights(
     out[2 * i + 1] = -Math.sin(k * path) / Math.sqrt(n);
   }
   return out;
+}
+
+const same = (a: number, b: number): boolean => Math.abs(a - b) < 1e-6;
+
+/** What drives each port: steering for an array, or one port for an antenna on a gimbal. */
+export function weights(
+  positions: NdArray,
+  frequency: number,
+  theta: number,
+  phi: number,
+  turned?: Position[],
+): Float64Array {
+  if (!turned) return steeringWeights(positions, frequency, theta, phi);
+  const beam = turned.find((b) => same(b.theta_deg, theta) && same(b.phi_deg, phi));
+  if (!beam) throw new Error(`This run has no beam at theta ${theta}, phi ${phi}.`);
+  const out = new Float64Array(2 * (positions.shape[0] ?? 0));
+  out[2 * beam.port] = 1;
+  return out;
+}
+
+/** The angle that is shown: any for an array, and the nearest one solved for a gimbal. */
+export function aimed(run: { beams?: Position[] }, theta: number): number {
+  if (!run.beams) return theta;
+  const all = run.beams.map((b) => b.theta_deg);
+  return all.reduce((best, t) => (Math.abs(t - theta) < Math.abs(best - theta) ? t : best));
 }
 
 /** Sum over the first axis of `basis` with complex `weights`; the rest is laid out as before. */
@@ -82,8 +107,9 @@ export function cutGain(
   cut: Cut,
   frequency: number,
   theta: number,
+  turned?: Position[],
 ): Float64Array {
-  const w = steeringWeights(pattern.positions, frequency, theta, cut.phi_deg);
+  const w = weights(pattern.positions, frequency, theta, cut.phi_deg, turned);
   return gain(combine(cut.f_theta, w), combine(cut.f_phi, w));
 }
 
@@ -93,8 +119,9 @@ export function patternGain(
   frequency: number,
   theta: number,
   phi: number,
+  turned?: Position[],
 ): Float64Array {
-  const w = steeringWeights(pattern.positions, frequency, theta, phi);
+  const w = weights(pattern.positions, frequency, theta, phi, turned);
   return gain(combine(pattern.f_theta, w), combine(pattern.f_phi, w));
 }
 
@@ -117,6 +144,9 @@ export function planeBeam(
   thetaDeg: number,
   prefer?: Snapshot['polarization'],
 ): Snapshot {
+  if (plane.theta_deg !== undefined && !same(plane.theta_deg, thetaDeg)) {
+    throw new Error(`This plane holds the beam at theta ${plane.theta_deg} only.`);
+  }
   const groups = plane.offsets.shape[0] ?? 0;
   const [rows, columns] = [plane.basis.shape[2] ?? 0, plane.basis.shape[3] ?? 0];
   const k = (2 * Math.PI * frequency) / C0;

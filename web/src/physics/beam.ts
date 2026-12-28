@@ -1,6 +1,6 @@
 /** Numbers a person reads off a beam, worked out the way src/edgecem/array.py does. */
 
-import type { FrequencyData } from '../data/types';
+import type { FrequencyData, Position } from '../data/types';
 import { cutGain } from './steer';
 
 export interface Peak {
@@ -41,12 +41,13 @@ export interface Reading {
   loss_db: number | null;
 }
 
-export function read(at: FrequencyData, phi: number, theta: number): Reading {
+export function read(at: FrequencyData, phi: number, theta: number, turned?: Position[]): Reading {
   const peak = (name: 'covered' | 'bare'): Peak | null => {
     const pattern = at.patterns[name];
     const cut = pattern?.cuts.find((c) => Math.abs(c.phi_deg - phi) < 1e-6);
     if (!pattern || !cut) return null;
-    return beamPeak(cut.theta_deg.data, cutGain(pattern, cut, at.frequency_hz, theta), theta);
+    const gain = cutGain(pattern, cut, at.frequency_hz, theta, turned);
+    return beamPeak(cut.theta_deg.data, gain, theta);
   };
   const [covered, bare] = [peak('covered'), peak('bare')];
   return {

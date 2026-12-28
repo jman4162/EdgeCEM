@@ -227,6 +227,7 @@ def near_field_antenna(
             warnings=tuple(notes),
             details=dict(facts),
         ),
+        float(np.sqrt(data.area.max())),
         arm,
     )
 
@@ -381,7 +382,10 @@ def _read_nfd(folder: Path, name: str, axes: int) -> dict[float, FloatArray]:
     """Coordinates and real numbers of each frequency in one file, without the index column."""
     if Path(name).name != name or name in ("", ".", ".."):
         raise ValueError(f"{name!r} must be the name of a file in the same folder")
-    text = (folder / name).read_text(encoding="utf-8-sig")
+    source = (folder / name).resolve()
+    if source.parent != folder.resolve():
+        raise ValueError(f"{name!r} is a link to a file in another folder")
+    text = source.read_text(encoding="utf-8-sig")
     text = re.sub(r"\n\s*\\", " ", text)  # a row that goes on in the next line
     out: dict[float, list[list[float]]] = {}
     rows: list[list[float]] | None = None

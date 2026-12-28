@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Self
 
@@ -27,6 +27,7 @@ from edgecem.fields import (
     element_offsets,
     field_plane,
 )
+from edgecem.fixed import FixedAntenna
 from edgecem.layers import LayerStack
 from edgecem.materials import MaterialLayer
 from edgecem.mesh import Mesh
@@ -60,6 +61,9 @@ CONVENTION = {
     "planes": "E is the sum over offsets (s, z) of exp(-j k (s sin(theta) + z cos(theta))) / "
     "sqrt(n_ports) times basis; components along the plane (u), along z (v) and across it (v x u)",
     "steering": "a_n = exp(-j k position_n . direction) / sqrt(number of ports)",
+    "beams": "if present, the antenna is turned and not steered: each beam listed there drives "
+    "the port it names with 1 and no other, and there are no beams in between. Triangles of the "
+    "antenna's mesh with that port as their tag show it there, and a plane belongs to one theta_deg",
     "complex": "pairs of real and imaginary parts",
     "cuts": "signed theta; negative values lie on the far side, and unit vectors turn with it",
     "missing": "NaN marks places where the solver has no trustworthy field",
@@ -156,8 +160,11 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
         if geometry.radome is not None and len(beams) <= MAX_BEAMS:
             with _Blob(folder, f"walls_{i}.bin") as blob:
                 for theta, phi in beams:
-                    w = full.steering_weights(math.radians(theta), math.radians(phi))
-                    m = wall_map(full, w, geometry.radome)
+                    t, p = math.radians(theta), math.radians(phi)
+                    if isinstance(full, FixedAntenna):
+                        m = full.wall_map(t, p)
+                    else:
+                        m = wall_map(full, full.steering_weights(t, p), geometry.radome)
                     entry: dict[str, Any] = {"theta_deg": theta, "phi_deg": phi}
                     for name in ("incidence_deg", "power_density", "loss_db", "phase_deg"):
                         entry[name] = blob.add(getattr(m, name), "<f4")
@@ -166,7 +173,14 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
         if fields:
             with _Blob(folder, f"planes_{i}.bin") as blob:
                 for phi in dict.fromkeys(problem.scan.phi_deg):
-                    row["planes"] += _planes(blob, cases, geometry, phi)
+                    if isinstance(full, FixedAntenna):  # it moves, so each beam has its own mask
+                        for theta in dict.fromkeys(problem.scan.theta_deg):
+                            at = (math.radians(theta), math.radians(phi))
+                            turned = {k: _fixed(r).one_beam(*at) for k, r in cases.items()}
+                            saved = _planes(blob, turned, geometry, phi)
+                            row["planes"] += [{"theta_deg": theta, **x} for x in saved]
+                    else:
+                        row["planes"] += _planes(blob, cases, geometry, phi)
             files.append(blob.path)
         rows.append(row)
 
@@ -186,6 +200,16 @@ def write_view(folder: str | Path, outcome: Outcome, fields: bool = False) -> li
         "meshes": meshes,
         "frequencies": rows,
     }
+    first = outcome.results[0]
+    if isinstance(first, FixedAntenna):
+        view["beams"] = [
+            {
+                "theta_deg": t,
+                "phi_deg": p,
+                "port": first.beams.index(first.beam(math.radians(t), math.radians(p))),
+            }
+            for t, p in beams
+        ]
     if geometry.radome is not None:
         with _Blob(folder, "wall.bin") as blob:
             view["wall"] = _store(blob, wall_loss(geometry.radome.stack, problem.frequencies_hz))
@@ -207,7 +231,11 @@ def check_fields(work: Any) -> None:
     fields = 0
     for phi in dict.fromkeys(p.scan.phi_deg):
         default_extent(_framed(geometry), max(p.frequencies_hz), phi)
-        fields += len(element_offsets(geometry.array.positions, phi)[0])
+        fields += (
+            len(dict.fromkeys(p.scan.theta_deg))
+            if p.array is None
+            else len(element_offsets(geometry.array.positions, phi)[0])
+        )
     fields *= len(p.frequencies_hz) * (1 if geometry.radome is None else 2)
     if fields > MAX_FIELDS:
         raise ValueError(
@@ -216,6 +244,11 @@ def check_fields(work: Any) -> None:
         )
     if geometry.platform is not None:
         check_solids(geometry.platform.closed_parts())
+
+
+def _fixed(result: ArrayBehaviour) -> FixedAntenna:
+    assert isinstance(result, FixedAntenna)
+    return result
 
 
 def _framed(geometry: Any) -> list[Mesh]:
@@ -320,6 +353,8 @@ def _store(blob: _Blob, node: Any) -> Any:
 def _patterns(
     blob: _Blob, result: ArrayBehaviour, beams: list[tuple[float, float]]
 ) -> dict[str, Any]:
+    if isinstance(result, FixedAntenna):
+        result = result.summed()
     p = result.patterns(np.radians(np.arange(0, 181, 2.0)), np.radians(np.arange(0, 360, 5.0)))
     along = np.arange(-180, 181, 1.0)
     cuts = []
@@ -345,7 +380,7 @@ def _patterns(
 
 
 def _planes(
-    blob: _Blob, cases: dict[str, ArrayBehaviour], geometry: Any, phi_deg: float
+    blob: _Blob, cases: Mapping[str, ArrayBehaviour], geometry: Any, phi_deg: float
 ) -> list[dict[str, Any]]:
     out = []
     extent = default_extent(_framed(geometry), next(iter(cases.values())).frequency, phi_deg)
@@ -381,6 +416,8 @@ def _planes(
 
 def plane_beam(plane: dict[str, Any], frequency: float, theta_deg: float) -> FieldSlice:
     """The field of one beam, added up from a plane that :func:`load_view` returned."""
+    if abs(plane.get("theta_deg", theta_deg) - theta_deg) > 1e-6:
+        raise ValueError(f"this plane holds the beam at theta {plane['theta_deg']:g} only")
     u, v = np.array(plane["u"]), np.array(plane["v"])
     axes = {"across": np.cross(v, u), "u": u, "v": v}
     basis = sum(

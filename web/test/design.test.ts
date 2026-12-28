@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  antennaOf,
   metres,
   parse,
   parseList,
@@ -8,16 +9,17 @@ import {
   replatform,
   reshape,
   show,
+  swap,
   tidy,
   write,
 } from '../src/app/design';
 import { freeName } from '../src/app/state';
 import { wavelength } from '../src/physics/steer';
 
-const base: Problem = {
+const base = {
   frequencies_hz: [9e9, 10e9],
   array: { element: { type: 'dipole' }, nx: 4, ny: 2, dx_m: 0.015, dy_m: 0.015 },
-};
+} satisfies Problem;
 const lam = wavelength(10e9);
 
 describe('what people type', () => {
@@ -102,6 +104,37 @@ describe('changing the shape', () => {
       for (const x of p.layers(lam).map(tidy)) {
         expect(x.thickness_m).toBeGreaterThan(0);
         expect(x.thickness_m * 1e5).toBeCloseTo(Math.round(x.thickness_m * 1e5), 6);
+      }
+    }
+  });
+});
+
+describe('changing the antenna', () => {
+  const covered = { ...reshape(base, 'ogive'), scan: { theta_deg: [0, -40], phi_deg: [0] } };
+  it('leaves one antenna, keeps the wall, and drops a platform it cannot have', () => {
+    const mounted = replatform(covered, 'plate');
+    for (const kind of ['array', 'aperture', 'near_field'] as const) {
+      const next = swap(mounted, kind);
+      expect(antennaOf(next)).toBe(kind);
+      expect([next.array, next.aperture, next.near_field].filter(Boolean)).toHaveLength(1);
+      expect(next.radome!.layers).toEqual(covered.radome!.layers);
+      expect(next.radome!.shape).toBe('ogive');
+      expect(!!next.platform).toBe(kind === 'array');
+    }
+    expect(swap({ ...base, radome: null }, 'aperture').radome).toBeNull();
+  });
+  it('makes a nose cone that clears the dish wherever it turns', () => {
+    const { aperture, radome } = swap(covered, 'aperture');
+    const [r, h] = [radome!.radius_m!, radome!.length_m!];
+    const bend = (r ** 2 + h ** 2) / (2 * r);
+    const reach = aperture!.size_x_m / 2;
+    for (let t = -40; t <= 40; t += 5) {
+      for (const side of [-1, 1]) {
+        const a = (t * Math.PI) / 180;
+        const [x, z] = [side * reach * Math.cos(a), -side * reach * Math.sin(a)];
+        expect(z).toBeGreaterThanOrEqual(radome!.offset_z_m! - 1e-4);
+        const gap = bend - Math.hypot(Math.abs(x) + bend - r, z - radome!.offset_z_m!);
+        expect(gap).toBeGreaterThan(0.6 * lam);
       }
     }
   });

@@ -81,9 +81,9 @@ class Runs:
         if problem.radome is not None:
             layers = self.localize_layers(problem.radome.layers)
             data["radome"]["layers"] = [_given(x) for x in layers]
-        platform = data.get("platform") or {}
-        if platform.get("path"):
-            platform["path"] = str(self._read(platform["path"]))
+        for part in (data.get("platform") or {}, data.get("near_field") or {}):
+            if part.get("path"):
+                part["path"] = str(self._read(part["path"]))
         return Problem.from_dict(data)
 
     def localize_layers(self, layers: Sequence[LayerSpec]) -> list[LayerSpec]:

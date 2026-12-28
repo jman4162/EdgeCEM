@@ -1,4 +1,5 @@
 import type { Case, FrequencyData, View } from '../data/types';
+import { aimed } from '../physics/steer';
 import { useChoices } from '../store';
 import { Choice, Slider } from '../ui/controls';
 import { degrees, frequency } from '../ui/format';
@@ -14,7 +15,8 @@ export const COLOURS: Record<Case, string> = {
 
 /** What a run holds at the chosen frequency and scan plane. */
 export function useSelection(view: View) {
-  const c = useChoices();
+  const chosen = useChoices();
+  const c = { ...chosen, theta: aimed(view, chosen.theta) };
   const at = view.frequencies[Math.min(c.frequency, view.frequencies.length - 1)];
   if (!at) throw new Error('This run holds no results.');
   const planes = view.scan.phi_deg;
@@ -56,8 +58,20 @@ export function RunChoices({ view }: { view: View }) {
   );
 }
 
-export function BeamSlider({ view }: { view: View }) {
+/** Any direction for an array. An antenna on a gimbal has only the positions that were solved. */
+export function BeamControl({ view }: { view: View }) {
   const { theta, set } = useChoices();
+  if (view.beams) {
+    const angles = [...new Set(view.scan.theta_deg)].sort((a, b) => a - b);
+    return (
+      <Choice
+        label="Turn the antenna to"
+        value={aimed(view, theta)}
+        options={angles.map((t) => ({ value: t, label: degrees(t) }))}
+        onChange={(value) => set({ theta: value })}
+      />
+    );
+  }
   return (
     <Slider
       label="Steer the beam"

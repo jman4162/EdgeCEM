@@ -3,7 +3,7 @@ import type { Loaded } from './data/decode';
 import type { Run } from './data/types';
 import { Explore } from './explore/Explore';
 import { type Tab, useChoices } from './store';
-import { unchecked } from './physics/steer';
+import { aimed, unchecked } from './physics/steer';
 import { degrees } from './ui/format';
 import { Trust } from './ui/Trust';
 import { EvidenceView } from './views/EvidenceView';
@@ -63,8 +63,9 @@ export function App({ run, explore }: Loaded) {
 }
 
 export function Engineer({ run }: { run: Run }) {
-  const { tab, theta, set } = useChoices();
+  const { tab, theta: chosen, set } = useChoices();
   const { view, summary } = run;
+  const theta = aimed(view, chosen);
   const steers = tab === 'scene' || tab === 'pattern';
   const range = steers ? unchecked(view.scan.theta_deg, theta) : null;
   const beyond =

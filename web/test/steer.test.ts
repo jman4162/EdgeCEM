@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { load } from '../src/data/decode';
-import type { FrequencyData, Plane } from '../src/data/types';
+import type { FrequencyData, Plane, View } from '../src/data/types';
 import {
+  aimed,
   cutGain,
   patternGain,
   percentile,
@@ -9,14 +10,11 @@ import {
   unchecked,
   wavelength,
 } from '../src/physics/steer';
+import { tagged } from '../src/scene/parts';
 import { ordered } from '../src/views/ScanView';
 import { fixture } from './fixture';
 
-const { payload, expected } = fixture();
-let at: FrequencyData;
-beforeAll(async () => {
-  at = (await load(payload)).run!.view.frequencies[0]!;
-});
+const runs = { 'an array': fixture(), 'a dish on a gimbal': fixture('gimbal') };
 
 /** Largest difference, after checking that the same entries are missing. */
 function worst(got: ArrayLike<number>, want: (number | null)[]): number {
@@ -31,11 +29,19 @@ function worst(got: ArrayLike<number>, want: (number | null)[]): number {
   return most;
 }
 
-describe('steering gives what Python gives', () => {
+describe.each(Object.entries(runs))('the beams of %s are what Python gives', (_, run) => {
+  const { payload, expected } = run;
+  let view: View;
+  let at: FrequencyData;
+  beforeAll(async () => {
+    view = (await load(payload)).run!.view;
+    at = view.frequencies[0]!;
+  });
+
   it('on every cut', () => {
     for (const w of expected.cuts) {
       const pattern = at.patterns[w.case]!;
-      const got = cutGain(pattern, pattern.cuts[w.cut]!, at.frequency_hz, w.theta);
+      const got = cutGain(pattern, pattern.cuts[w.cut]!, at.frequency_hz, w.theta, view.beams);
       // deep nulls amplify rounding in decibels, so compare the power
       const power = (g: number) => 10 ** (g / 10);
       const top = Math.max(...w.gain_dbi.map(power));
@@ -45,7 +51,7 @@ describe('steering gives what Python gives', () => {
 
   it('over the whole sphere', () => {
     for (const w of expected.patterns) {
-      const got = patternGain(at.patterns[w.case]!, at.frequency_hz, w.theta, w.phi);
+      const got = patternGain(at.patterns[w.case]!, at.frequency_hz, w.theta, w.phi, view.beams);
       const power = (g: number) => 10 ** (g / 10);
       const top = Math.max(...w.gain_dbi.map(power));
       expect(worst(got.map(power), w.gain_dbi.map(power)) / top).toBeLessThan(1e-5);
@@ -104,6 +110,31 @@ it('sends the crests outward as time passes', () => {
 it('ignores missing values in percentiles', () => {
   expect(percentile(Float32Array.of(NaN, 1, 2, 3, 4, NaN), 0.5)).toBe(3);
   expect(percentile(Float32Array.of(NaN), 0.5)).toBe(0);
+});
+
+describe('an antenna on a gimbal', () => {
+  let view: View;
+  beforeAll(async () => {
+    view = (await load(runs['a dish on a gimbal'].payload)).run!.view;
+  });
+
+  it('is shown only where it was solved', () => {
+    expect([-80, 3, 13, 70].map((t) => aimed(view, t))).toEqual([0, 0, 25, 25]);
+    expect(aimed({}, 13)).toBe(13);
+  });
+  it('has no beam in between, in any picture', () => {
+    const at = view.frequencies[0]!;
+    const pattern = at.patterns.bare!;
+    expect(() => cutGain(pattern, pattern.cuts[0]!, 10e9, 12, view.beams)).toThrow('no beam');
+    const plane = at.planes.find((p) => p.theta_deg === 25)!;
+    expect(() => planeBeam(plane, 10e9, 0)).toThrow('25 only');
+  });
+  it('is drawn at one position at a time', () => {
+    const { array } = view.meshes;
+    const each = view.beams!.map((b) => tagged(array, b.port).triangles.length / 3);
+    expect(new Set(view.beams!.map((b) => b.port)).size).toBe(3); // straight ahead only once
+    expect(each.every((n) => n > 0 && n < array.tags.data.length)).toBe(true);
+  });
 });
 
 describe('beams of a scan', () => {

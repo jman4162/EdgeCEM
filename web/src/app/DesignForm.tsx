@@ -4,6 +4,9 @@ import { wavelength } from '../physics/steer';
 import { Choice } from '../ui/controls';
 import { frequency } from '../ui/format';
 import {
+  antennaOf,
+  type AperturePart,
+  type ArrayPart,
   type Layer,
   metres,
   type Platform,
@@ -13,6 +16,7 @@ import {
   replatform,
   reshape,
   show,
+  swap,
   tidy,
 } from './design';
 import { ListField, NumberField, TextField } from './fields';
@@ -22,12 +26,8 @@ const UNITS = { mm: 'mm', in: 'in', wavelength: '\u03bb' };
 
 export function DesignForm({ problem }: { problem: Problem }) {
   const { unit } = useApp();
-  const scale = metres(unit, problem);
-  const { array, scan } = problem;
-  const setArray = (change: Partial<Problem['array']>): void =>
-    edit({ ...problem, array: { ...array, ...change } });
+  const { array, aperture, near_field, scan } = problem;
   const beams = scan ?? { theta_deg: [0, 30, 60], phi_deg: [0, 90] };
-  const long = { scale, unit: UNITS[unit] };
   return (
     <form className="form" onSubmit={(e) => e.preventDefault()}>
       <Choice
@@ -52,84 +52,22 @@ export function DesignForm({ problem }: { problem: Problem }) {
           onChange={(frequencies_hz) => edit({ ...problem, frequencies_hz })}
         />
         <Choice
-          label="Element"
-          value={array.element.type}
+          label="Kind"
+          value={antennaOf(problem)}
           options={[
-            { value: 'dipole', label: 'Dipole' },
-            { value: 'vivaldi', label: 'Metal Vivaldi' },
+            { value: 'array', label: 'Phased array' },
+            { value: 'aperture', label: 'Dish or panel' },
+            { value: 'near_field', label: 'From a file' },
           ]}
-          onChange={(type) => setArray({ element: { type } })}
+          onChange={(kind) => edit(swap(problem, kind))}
         />
-        <div className="fields">
-          <NumberField
-            label="Elements along x"
-            value={array.nx}
-            whole
-            least={1}
-            onChange={(nx) => setArray({ nx })}
-          />
-          <NumberField
-            label="Elements along y"
-            value={array.ny}
-            whole
-            least={1}
-            onChange={(ny) => setArray({ ny })}
-          />
-          <NumberField
-            label="Spacing in x"
-            value={array.dx_m}
-            {...long}
-            above={0}
-            onChange={(dx_m) => setArray({ dx_m })}
-          />
-          <NumberField
-            label="Spacing in y"
-            value={array.dy_m}
-            {...long}
-            above={0}
-            onChange={(dy_m) => setArray({ dy_m })}
-          />
-          <NumberField
-            label="Feed impedance"
-            value={array.z0_ohm ?? 50}
-            unit={'\u03a9'}
-            above={0}
-            onChange={(z0_ohm) => setArray({ z0_ohm })}
-          />
-          {array.element.type === 'dipole' && array.ground_spacing_m !== undefined && (
-            <NumberField
-              label="Ground plane below"
-              value={array.ground_spacing_m}
-              {...long}
-              above={0}
-              onChange={(ground_spacing_m) => setArray({ ground_spacing_m })}
-            />
-          )}
-        </div>
-        {array.element.type === 'dipole' && (
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={array.ground_spacing_m !== undefined}
-              onChange={(e) => {
-                const rest = { ...array };
-                delete rest.ground_spacing_m;
-                const quarter = wavelength(Math.max(...problem.frequencies_hz)) / 4;
-                edit({
-                  ...problem,
-                  array: e.target.checked
-                    ? { ...rest, ground_spacing_m: +quarter.toFixed(5) }
-                    : rest,
-                });
-              }}
-            />
-            Ground plane
-          </label>
-        )}
+        {array && <ArrayFields problem={problem} array={array} />}
+        {aperture && <ApertureFields problem={problem} aperture={aperture} />}
+        {near_field && <NearFieldFields problem={problem} near_field={near_field} />}
       </section>
 
       <RadomePart problem={problem} />
-      <PlatformPart problem={problem} />
+      {array && <PlatformPart problem={problem} />}
 
       <section>
         <h3>Beams and accuracy</h3>
@@ -156,6 +94,194 @@ export function DesignForm({ problem }: { problem: Problem }) {
         />
       </section>
     </form>
+  );
+}
+
+const useLong = (problem: Problem): { scale: number; unit: string } => {
+  const { unit } = useApp();
+  return { scale: metres(unit, problem), unit: UNITS[unit] };
+};
+
+function ApertureFields({ problem, aperture }: { problem: Problem; aperture: AperturePart }) {
+  const long = useLong(problem);
+  const set = (change: Partial<AperturePart>): void =>
+    edit({ ...problem, aperture: { ...aperture, ...change } });
+  const round = aperture.shape === 'circular';
+  return (
+    <>
+      <Choice
+        label="Outline"
+        value={aperture.shape}
+        options={[
+          { value: 'circular', label: 'Round' },
+          { value: 'rectangular', label: 'Rectangular' },
+        ]}
+        onChange={(shape) =>
+          set({ shape, size_y_m: shape === 'circular' ? null : aperture.size_x_m })
+        }
+      />
+      <div className="fields">
+        <NumberField
+          label={round ? 'Diameter' : 'Width in x'}
+          value={aperture.size_x_m}
+          {...long}
+          above={0}
+          onChange={(size_x_m) => set({ size_x_m })}
+        />
+        {!round && (
+          <NumberField
+            label="Width in y"
+            value={aperture.size_y_m ?? aperture.size_x_m}
+            {...long}
+            above={0}
+            onChange={(size_y_m) => set({ size_y_m })}
+          />
+        )}
+        <NumberField
+          label="Field at the edge, below the middle"
+          value={aperture.edge_taper_db ?? 10}
+          unit="dB"
+          least={0}
+          onChange={(edge_taper_db) => set({ edge_taper_db })}
+        />
+        <NumberField
+          label="Polarization from x"
+          value={aperture.polarization_deg ?? 0}
+          unit={'\u00b0'}
+          onChange={(polarization_deg) => set({ polarization_deg })}
+        />
+        <Arm value={aperture.arm_m} long={long} onChange={(arm_m) => set({ arm_m })} />
+      </div>
+    </>
+  );
+}
+
+function NearFieldFields(props: {
+  problem: Problem;
+  near_field: NonNullable<Problem['near_field']>;
+}) {
+  const { problem, near_field } = props;
+  const long = useLong(problem);
+  const set = (change: Partial<typeof near_field>): void =>
+    edit({ ...problem, near_field: { ...near_field, ...change } });
+  return (
+    <>
+      <TextField
+        wide
+        label="Near field in the workspace (CSV)"
+        shown={near_field.path}
+        take={(path) => {
+          if (!path.trim()) return 'Type a file name';
+          set({ path: path.trim() });
+          return null;
+        }}
+      />
+      <p className="note">
+        The field all around the antenna, which looks along z. <code>edgecem nearfield</code> checks
+        such a file, and makes one from an HFSS export.
+      </p>
+      <div className="fields">
+        <Arm value={near_field.arm_m} long={long} onChange={(arm_m) => set({ arm_m })} />
+      </div>
+    </>
+  );
+}
+
+function Arm(props: {
+  value: number | undefined;
+  long: { scale: number; unit: string };
+  onChange: (arm_m: number) => void;
+}) {
+  return (
+    <NumberField
+      label="Ahead of the turning point"
+      value={props.value ?? 0}
+      {...props.long}
+      onChange={props.onChange}
+    />
+  );
+}
+
+function ArrayFields({ problem, array }: { problem: Problem; array: ArrayPart }) {
+  const long = useLong(problem);
+  const setArray = (change: Partial<ArrayPart>): void =>
+    edit({ ...problem, array: { ...array, ...change } });
+  return (
+    <>
+      <Choice
+        label="Element"
+        value={array.element.type}
+        options={[
+          { value: 'dipole', label: 'Dipole' },
+          { value: 'vivaldi', label: 'Metal Vivaldi' },
+        ]}
+        onChange={(type) => setArray({ element: { type } })}
+      />
+      <div className="fields">
+        <NumberField
+          label="Elements along x"
+          value={array.nx}
+          whole
+          least={1}
+          onChange={(nx) => setArray({ nx })}
+        />
+        <NumberField
+          label="Elements along y"
+          value={array.ny}
+          whole
+          least={1}
+          onChange={(ny) => setArray({ ny })}
+        />
+        <NumberField
+          label="Spacing in x"
+          value={array.dx_m}
+          {...long}
+          above={0}
+          onChange={(dx_m) => setArray({ dx_m })}
+        />
+        <NumberField
+          label="Spacing in y"
+          value={array.dy_m}
+          {...long}
+          above={0}
+          onChange={(dy_m) => setArray({ dy_m })}
+        />
+        <NumberField
+          label="Feed impedance"
+          value={array.z0_ohm ?? 50}
+          unit={'\u03a9'}
+          above={0}
+          onChange={(z0_ohm) => setArray({ z0_ohm })}
+        />
+        {array.element.type === 'dipole' && array.ground_spacing_m !== undefined && (
+          <NumberField
+            label="Ground plane below"
+            value={array.ground_spacing_m}
+            {...long}
+            above={0}
+            onChange={(ground_spacing_m) => setArray({ ground_spacing_m })}
+          />
+        )}
+      </div>
+      {array.element.type === 'dipole' && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={array.ground_spacing_m !== undefined}
+            onChange={(e) => {
+              const rest = { ...array };
+              delete rest.ground_spacing_m;
+              const quarter = wavelength(Math.max(...problem.frequencies_hz)) / 4;
+              edit({
+                ...problem,
+                array: e.target.checked ? { ...rest, ground_spacing_m: +quarter.toFixed(5) } : rest,
+              });
+            }}
+          />
+          Ground plane
+        </label>
+      )}
+    </>
   );
 }
 

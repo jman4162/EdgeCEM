@@ -15,18 +15,20 @@ from dataclasses import dataclass, replace
 import numpy as np
 from numpy.typing import NDArray
 
-from edgecem.apertures import DIFFERENCE_X, DIFFERENCE_Y, SUM, Aperture, groups_of
+from edgecem.apertures import DIFFERENCE_X, DIFFERENCE_Y, SPACING, SUM, Aperture, groups_of
 from edgecem.array import ArrayBehaviour, FiniteArray
 from edgecem.constants import wavelength, wavenumber
 from edgecem.mesh import Mesh, merge
 from edgecem.radome import (
     WALL_APPROXIMATIONS,
     Radome,
+    WallMap,
     _check_geometry,
     _grazing_note,
     _settle,
     _unsettled,
     _Wall,
+    map_wall,
 )
 from edgecem.results import AccuracyWarning, ComplexArray, Diagnostics, FloatArray, directions
 from edgecem.sources import PointSources
@@ -62,6 +64,7 @@ class FixedAntenna(ArrayBehaviour):
     combine: dict[str, ComplexArray]
     report: Diagnostics
     size: float  # largest width of the antenna in metres
+    grain: float  # distance between neighbouring sources in metres
     z0: float = 50.0
     radome: Radome | None = None
     wall: PointSources | None = None
@@ -77,12 +80,15 @@ class FixedAntenna(ArrayBehaviour):
         pointing: Sequence[tuple[float, float]],
         combine: dict[str, ComplexArray],
         report: Diagnostics,
+        grain: float,
         arm: float = 0.0,
     ) -> FixedAntenna:
         """Turn an antenna that faces +z toward each ``(theta, phi)`` in radians.
 
         The gimbal turns about the origin, around the axis that is square to the plane ``phi``,
         so the polarization does not roll. ``arm`` moves the antenna forward from the origin.
+        ``grain`` is the distance between neighbouring sources, which sets how close to the
+        antenna its field can be trusted.
         """
         beams: list[Beam] = []
         own: PointSources | None = None
@@ -129,6 +135,7 @@ class FixedAntenna(ArrayBehaviour):
             combine,
             report,
             size,
+            grain,
         )
 
     @property
@@ -162,11 +169,58 @@ class FixedAntenna(ArrayBehaviour):
             f"({np.degrees(theta):g}, {np.degrees(phi):g})"
         )
 
+    def summed(self) -> FixedAntenna:
+        """The same antenna with one port per gimbal position, which drives its sum beam."""
+        w = np.column_stack([self.steering_weights(b.theta, b.phi) for b in self.beams])
+        first = [b.ports.start for b in self.beams]
+        return replace(
+            self,
+            array=FiniteArray(self.array.mesh, self.array.positions[first]),
+            own=self.own.combine(w),
+            beams=tuple(replace(b, ports=slice(i, i + 1)) for i, b in enumerate(self.beams)),
+            combine={"sum": np.ones(1, dtype=complex)},
+            wall=None if self.wall is None else self.wall.combine(w),
+            scattering=None if self.scattering is None else w.T @ self.scattering @ w,
+        )
+
+    def one_beam(self, theta: float, phi: float) -> FixedAntenna:
+        """The antenna at a single gimbal position, with its sum beam as the only port."""
+        b = self.beam(theta, phi)
+        w = self.steering_weights(theta, phi)
+        i = self.beams.index(b)
+        mesh = self.array.mesh
+        used = mesh.triangles[mesh.tags == i]
+        kept, corner = np.unique(used, return_inverse=True)
+        outline = Mesh(mesh.vertices[kept], corner.reshape(-1, 3), regions=(mesh.regions[i],))
+        own = self.own.combine(w)
+        on = np.any(own.jdl != 0, axis=(1, 2))
+        if own.has_magnetic:
+            on |= np.any(own.mdl != 0, axis=(1, 2))
+        own = PointSources(
+            own.points[on], own.jdl[on], own.mdl[on] if own.has_magnetic else own.mdl
+        )
+        return replace(
+            self,
+            array=FiniteArray(outline, self.array.positions[b.ports][:1]),
+            own=own,
+            beams=(replace(b, ports=slice(0, 1)),),
+            combine={"sum": np.ones(1, dtype=complex)},
+            wall=None if self.wall is None else self.wall.combine(w),
+            scattering=None if self.scattering is None else np.array([[w @ self.scattering @ w]]),
+        )
+
     def steering_weights(self, theta: float, phi: float, kind: str = "sum") -> ComplexArray:
         """Port weights of the beam at one of the gimbal positions."""
         out: ComplexArray = np.zeros(self.own.n_cases, dtype=complex)
         out[self.beam(theta, phi).ports] = self.combine[kind]
         return out
+
+    def wall_map(self, theta: float, phi: float) -> WallMap:
+        """Where and how the sum beam at one gimbal position meets the radome."""
+        if self.radome is None:
+            raise ValueError("this antenna has no radome to map")
+        one = self.one_beam(theta, phi)
+        return map_wall(one.own, self.frequency, one.array.positions[0], self.radome)
 
     def power_balance(self) -> FloatArray:
         """Radiated over accepted power for each sum beam; 1 if nothing is lost."""
@@ -215,6 +269,7 @@ def aperture_antenna(
                 "waves that come back pass through the antenna",
             ),
         ),
+        SPACING * wavelength(frequency),
         arm,
     )
 

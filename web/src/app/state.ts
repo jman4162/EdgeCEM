@@ -98,7 +98,8 @@ export async function begin(made: Api): Promise<void> {
   let problem = start.capabilities.example_problem;
   try {
     const kept = JSON.parse(sessionStorage.getItem(KEPT) ?? 'null') as Problem | null;
-    if (kept?.array && kept.frequencies_hz.length) problem = kept;
+    const antenna = kept?.array ?? kept?.aperture ?? kept?.near_field;
+    if (kept && antenna && kept.frequencies_hz.length) problem = kept;
   } catch {
     // a damaged copy is not worth more than the example
   }

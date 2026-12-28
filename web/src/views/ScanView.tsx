@@ -17,6 +17,9 @@ export function ScanView({ view, summary }: { view: View; summary: Summary }) {
   const effect = result?.radome_effect?.find((s) => s.phi_deg === phi);
   const x = scan.map((r) => r.theta_deg);
   const rows = ordered(effect?.scan);
+  const nulls = rows.flatMap((r) =>
+    r.null_shift_deg == null ? [] : [{ ...r, null_shift_deg: r.null_shift_deg }],
+  );
   const common = {
     x,
     xLabel: 'Commanded beam direction',
@@ -56,7 +59,11 @@ export function ScanView({ view, summary }: { view: View; summary: Summary }) {
         />
         <Plot
           {...common}
-          title="Worst standing-wave ratio of any element"
+          title={
+            view.beams
+              ? 'Standing-wave ratio from what the radome sends back'
+              : 'Worst standing-wave ratio of any element'
+          }
           yLabel="VSWR"
           yUnit=""
           series={
@@ -88,6 +95,37 @@ export function ScanView({ view, summary }: { view: View; summary: Summary }) {
                 rows.map((r) => r.sidelobe_bare_db),
               )}
             />
+            {nulls.length > 0 && (
+              <div>
+                <Plot
+                  {...common}
+                  x={nulls.map((r) => r.theta_deg)}
+                  title="How far the radome moves the tracking null"
+                  yLabel="degrees"
+                  yUnit="°"
+                  series={[
+                    {
+                      name: 'In the scan plane',
+                      colour: 'var(--series-1)',
+                      y: nulls.map((r) => r.null_shift_deg),
+                      band: [-1, 1].map((side) =>
+                        nulls.map((r) => r.null_shift_deg + side * (r.null_shift_error_deg ?? 0)),
+                      ) as [number[], number[]],
+                    },
+                    {
+                      name: 'Across it',
+                      colour: 'var(--series-2)',
+                      y: nulls.map((r) => r.null_shift_across_deg ?? null),
+                      dashed: true,
+                    },
+                  ]}
+                />
+                <p className="note">
+                  A tracking radar compares the two halves of its antenna and follows the direction
+                  where they agree. The radome moves that direction. The band is the expected error.
+                </p>
+              </div>
+            )}
             <div>
               <Plot
                 {...common}

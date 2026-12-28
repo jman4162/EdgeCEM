@@ -461,18 +461,24 @@ def wall_map(result: ArrayBehaviour, weights: ArrayLike, radome: Radome | None =
             )
     else:
         raise ValueError("this result has no radome to map")
-    k = wavenumber(result.frequency)
+    centre = result.array.positions.mean(axis=0)
+    return map_wall(source.combine(weights), result.frequency, centre, radome)
+
+
+def map_wall(source: PointSources, frequency: float, centre: FloatArray, radome: Radome) -> WallMap:
+    """The same for the only excitation of ``source``, an antenna around ``centre``."""
+    k = wavenumber(frequency)
     points = np.ascontiguousarray(radome.mesh.centroids)
     normals = np.ascontiguousarray(radome.mesh.normals)
-    e, h = source.combine(weights).fields(k, points)
-    rays = points - result.array.positions.mean(axis=0)
+    e, h = source.fields(k, points)
+    rays = points - centre
     rays = (rays / np.linalg.norm(rays, axis=1, keepdims=True))[:, :, None]
-    f = _Wall(radome.stack, result.frequency, normals, radome.mesh.areas).frame(e, h, rays)
+    f = _Wall(radome.stack, frequency, normals, radome.mesh.areas).frame(e, h, rays)
     c = f.cos[:, 0]
     # tangential E gives the power through the wall: |E_te|^2 cos / eta and |E_tm|^2 / (cos eta)
     te = np.abs(np.sum(e * f.te, axis=1)[:, 0]) ** 2 * c / (2 * ETA0)
     tm = np.abs(np.sum(e * f.tm, axis=1)[:, 0]) ** 2 / c / (2 * ETA0)
-    w = radome.stack.response(result.frequency, c)
+    w = radome.stack.response(frequency, c)
     arriving = te + tm
     share = np.maximum(arriving, 1e-300)
     passed = (np.abs(w.t_te) ** 2 * te + np.abs(w.t_tm) ** 2 * tm) / share

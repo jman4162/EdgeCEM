@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 
 from edgecem.array import ArrayBehaviour, ArrayResult
 from edgecem.constants import wavelength, wavenumber
+from edgecem.fixed import FixedAntenna
 from edgecem.installed import InstalledResult
 from edgecem.mesh import Mesh, encloses, within
 from edgecem.radome import Radome, RadomeResult
@@ -25,6 +26,9 @@ from edgecem.results import ComplexArray, FloatArray
 # Wavelengths. Beyond this, refining a radome's mesh changes the field by under 1%; at 0.05 it
 # changed by about 30%. docs/validation.md has the numbers for antennas and platforms.
 FIELD_MARGIN = 0.15
+# Distances between the sources of a given antenna field. Closer than this, the field of an
+# aperture or of imported samples was off by more than 2% of its peak; at 1 it was 3 to 13%.
+GRAIN_MARGIN = 1.5
 _COARSEST = 1 / 6  # wavelengths between samples; coarser ones show waves that are not there
 _MAX_POINTS = 241  # along each side when the spacing is chosen here
 _LIMIT = 2_000_000  # points in one slice
@@ -299,8 +303,8 @@ class _Grid:
         points = cls._points(u, v, a, b)
         hidden = np.zeros(len(points), dtype=bool)
         margin = FIELD_MARGIN * lam
-        for mesh, half_wall in shapes.surfaces:
-            reach = max(FIELD_MARGIN * lam, _typical_edge(mesh), half_wall)
+        for mesh, blurred in shapes.surfaces:
+            reach = max(FIELD_MARGIN * lam, blurred)
             margin = max(margin, reach)
             hidden |= within(mesh, points, reach)
         for body in shapes.solids:
@@ -331,7 +335,7 @@ class _Grid:
 
 @dataclass(frozen=True)
 class _Surroundings:
-    """Surfaces with the half thickness of the wall they stand for, and solid bodies."""
+    """Surfaces with the distance up to which their own field is wrong, and solid bodies."""
 
     surfaces: list[tuple[Mesh, float]]
     solids: list[Mesh]
@@ -350,19 +354,22 @@ def _surroundings(
     if isinstance(inner, RadomeResult):
         radome = inner.radome
         inner = inner.bare
+    if isinstance(inner, FixedAntenna) and inner.radome is not None:
+        radome = inner.radome
     metal = inner.array.mesh
     if isinstance(inner, ArrayResult) and inner.system.sheet is not None:
         # sheets such as a thin radome wall carry current but do not enclose metal
         solids += metal.closed_parts(np.asarray(inner.system.sheet) == 0)
     else:
         solids += metal.closed_parts()
-    surfaces.append((metal, 0.0))
+    grain = GRAIN_MARGIN * inner.grain if isinstance(inner, FixedAntenna) else _typical_edge(metal)
+    surfaces.append((metal, grain))
     framed = [metal]
     if radome is not None:
-        surfaces.append((radome.mesh, radome.stack.thickness / 2))
+        surfaces.append((radome.mesh, max(_typical_edge(radome.mesh), radome.stack.thickness / 2)))
         framed.append(radome.mesh)
     if platform is not None:
-        surfaces.append((platform, 0.0))
+        surfaces.append((platform, _typical_edge(platform)))
         solids += platform.closed_parts()
     return _Surroundings(surfaces, solids, framed)
 

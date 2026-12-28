@@ -39,7 +39,9 @@ function Preview({ problem }: { problem: Problem }) {
     if (!stage || !shown) return;
     stage.setTheme(theme);
     stage.setCases(['covered']);
-    drawParts(stage, shown, lam, problem.scan?.phi_deg[0] ?? 0);
+    // of the places where a gimbal puts the antenna, the first; a mesh of an array has no such tags
+    const position = shown.array.regions[0]?.startsWith('beam ') ? 0 : undefined;
+    drawParts(stage, shown, lam, problem.scan?.phi_deg[0] ?? 0, undefined, position);
     // aim again when the thing to look at has another size, not while a number changes a little
     const { a, b } = windowFor(shown);
     const next = [(a[1] ?? 0) / lam, (b[0] ?? 0) / lam, (b[1] ?? 0) / lam];

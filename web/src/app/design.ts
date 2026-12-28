@@ -37,20 +37,32 @@ export interface Platform {
   path?: string;
   unit?: LengthUnit;
 }
+export interface ArrayPart {
+  element: { type: 'dipole' | 'vivaldi' } & Record<string, unknown>;
+  nx: number;
+  ny: number;
+  dx_m: number;
+  dy_m: number;
+  z0_ohm?: number;
+  ground_spacing_m?: number;
+  ground?: boolean;
+  ground_margin_m?: number;
+}
+export interface AperturePart {
+  shape: 'circular' | 'rectangular';
+  size_x_m: number;
+  size_y_m?: number | null;
+  edge_taper_db?: number;
+  polarization_deg?: number;
+  arm_m?: number;
+}
 /** As src/edgecem/problem.py describes it. Keys the form does not show are kept as they are. */
 export interface Problem {
   frequencies_hz: number[];
-  array: {
-    element: { type: 'dipole' | 'vivaldi' } & Record<string, unknown>;
-    nx: number;
-    ny: number;
-    dx_m: number;
-    dy_m: number;
-    z0_ohm?: number;
-    ground_spacing_m?: number;
-    ground?: boolean;
-    ground_margin_m?: number;
-  };
+  /** One of these three is the antenna. */
+  array?: ArrayPart | null;
+  aperture?: AperturePart | null;
+  near_field?: { path: string; arm_m?: number } | null;
   radome?: Radome | null;
   platform?: Platform | null;
   scan?: { theta_deg: number[]; phi_deg: number[] };
@@ -112,11 +124,75 @@ export const PRESETS: Preset[] = [
   { name: 'Thin skin', layers: (lam) => [{ thickness_m: 0.025 * lam, ...GLASS }] },
 ];
 
+export type Antenna = 'array' | 'aperture' | 'near_field';
+export const antennaOf = (p: Problem): Antenna =>
+  p.near_field ? 'near_field' : p.aperture ? 'aperture' : 'array';
+
+/** Another kind of antenna, with a radome of the same shape and wall that fits over it. */
+export function swap(problem: Problem, kind: Antenna): Problem {
+  const lam = wavelength(Math.max(...problem.frequencies_hz));
+  const next: Problem = { ...problem, array: null, aperture: null, near_field: null };
+  if (kind === 'array') {
+    next.array = {
+      element: { type: 'dipole' },
+      nx: 4,
+      ny: 4,
+      dx_m: round(lam / 2),
+      dy_m: round(lam / 2),
+      z0_ohm: 70,
+      ground_spacing_m: round(lam / 4),
+    };
+  } else if (kind === 'aperture') {
+    next.aperture = { shape: 'circular', size_x_m: round(3 * lam), edge_taper_db: 10 };
+  } else next.near_field = { path: '' };
+  if (kind !== 'array') next.platform = null; // the planner refuses the two together
+  const { radome } = problem;
+  if (!radome) return next;
+  return reshape({ ...next, radome: { shape: radome.shape, layers: radome.layers } }, radome.shape);
+}
+
+/** A radome with room for an antenna that a gimbal turns as far as the beams of the design ask. */
+function around(problem: Problem, shape: Radome['shape'], layers: Layer[]): Radome {
+  const lam = wavelength(Math.max(...problem.frequencies_hz));
+  const { aperture, near_field } = problem;
+  const half = aperture
+    ? aperture.shape === 'circular'
+      ? aperture.size_x_m / 2
+      : Math.hypot(aperture.size_x_m, aperture.size_y_m ?? aperture.size_x_m) / 2
+    : 1.5 * lam; // the size of an imported antenna is in its file
+  const reach = Math.hypot(half, aperture?.arm_m ?? near_field?.arm_m ?? 0);
+  const turned = Math.max(...(problem.scan?.theta_deg ?? [0]).map(Math.abs));
+  const [sin, cos] = [Math.sin((turned * Math.PI) / 180), Math.cos((turned * Math.PI) / 180)];
+  const low = reach * sin; // how far its rim dips below the middle
+  if (shape === 'dome') {
+    const radius = round(reach + lam);
+    // the ray from the lowest point of the rim still has to meet the wall
+    const meets = Math.sqrt(radius ** 2 - reach ** 2) * cos - low;
+    const beyond = (Math.asin(Math.max(0, -meets) / radius) * 180) / Math.PI;
+    return { shape, layers, radius_m: radius, half_angle_deg: Math.ceil(95 + beyond) };
+  }
+  if (shape === 'ogive') {
+    // twice as long as its radius, so its side bends with 2.5 radii around a point behind the axis
+    let radius = round(reach + lam);
+    while (2.5 * radius - Math.hypot(1.5 * radius, low) < reach + 0.8 * lam) {
+      radius = round(1.05 * radius + 1e-4);
+    }
+    return { shape, layers, radius_m: radius, length_m: 2 * radius, offset_z_m: -round(low) };
+  }
+  const height = round(low + lam);
+  const size = round(2 * (reach * cos + (height + low) * (sin / cos) + lam));
+  return { shape, layers, height_m: height, size_x_m: size, size_y_m: size };
+}
+
 /** A radome of another shape that fits over the same antenna. */
 export function reshape(problem: Problem, shape: Radome['shape'] | 'none'): Problem {
   if (shape === 'none') return { ...problem, radome: null };
   const lam = wavelength(Math.max(...problem.frequencies_hz));
   const { array, radome } = problem;
+  if (!array) {
+    const layers = radome?.layers ?? (PRESETS[0] as Preset).layers(lam).map(tidy);
+    return { ...problem, radome: around(problem, shape, layers) };
+  }
   const across = Math.hypot(array.nx * array.dx_m, array.ny * array.dy_m) / 2;
   // dipoles lie flat; the planner makes a Vivaldi 1.5 wavelengths tall unless it is told otherwise
   const { type, length_m } = array.element;

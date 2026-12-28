@@ -191,9 +191,9 @@ def embed(page: str, data: dict[str, Any] | None, connect: bool = False) -> str:
 
 def file_names(problem: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
     """Where a problem names files: each as the object that holds the name, and its key."""
-    platform = problem.get("platform") or {}
+    named = [problem.get(k) or {} for k in ("platform", "near_field")]
     layers = (problem.get("radome") or {}).get("layers") or []
-    return [(platform, "path")] * bool(platform.get("path")) + [
+    return [(x, "path") for x in named if x.get("path")] + [
         (x, "material") for x in layers if (x.get("material") or "").lower().endswith(".csv")
     ]
 

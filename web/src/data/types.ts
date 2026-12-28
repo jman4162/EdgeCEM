@@ -49,6 +49,8 @@ export interface Pattern {
 /** Fields of groups of elements, from which any beam in the plane can be added up. */
 export interface Plane {
   phi_deg: number;
+  /** The only beam it holds, if the antenna is turned and not steered. */
+  theta_deg?: number;
   case: Case;
   a: NdArray;
   b: NdArray;
@@ -89,8 +91,17 @@ export interface WallResponse {
   loss_tm_db: NdArray;
 }
 
+/** One position of an antenna on a gimbal, and the port that stands for it. */
+export interface Position {
+  theta_deg: number;
+  phi_deg: number;
+  port: number;
+}
+
 export interface View extends Labels {
   scan: { theta_deg: number[]; phi_deg: number[] };
+  /** Only for an antenna on a gimbal: every beam there is. An array has any beam in between. */
+  beams?: Position[];
   notes: string[];
   software: Record<string, string>;
   problem_sha256: string;
@@ -119,6 +130,10 @@ export interface EffectRow {
   sidelobe_covered_db: number | null;
   worst_vswr_bare: number | null;
   worst_vswr_covered: number | null;
+  /** How far the null of the monopulse difference beams moves, for apertures. */
+  null_shift_deg?: number | null;
+  null_shift_across_deg?: number | null;
+  null_shift_error_deg?: number | null;
 }
 
 export interface Domain {

@@ -10,7 +10,7 @@ import { useStage } from '../scene/useStage';
 import type { Show } from '../store';
 import { Choice, PlayButton, Readout } from '../ui/controls';
 import { degrees, fixed, length } from '../ui/format';
-import { BeamSlider, caseName, RunChoices, useSelection } from './shared';
+import { BeamControl, caseName, RunChoices, useSelection } from './shared';
 
 const WALLS = { incidence: 'incidence_deg', loss: 'loss_db', phase: 'phase_deg' } as const;
 const FAINT = 0.01; // of the strongest power density, as in src/edgecem/render.py
@@ -19,8 +19,11 @@ export function SceneView({ view }: { view: View }) {
   const { c, at, phi, cases, shown } = useSelection(view);
   const { canvas, stage, error } = useStage();
   const lam = wavelength(at.frequency_hz);
-  const planes = at.planes.filter((p) => p.phi_deg === phi);
+  const planes = at.planes.filter((p) => p.phi_deg === phi && (p.theta_deg ?? c.theta) === c.theta);
   const frame: Plane | undefined = planes[0];
+  // every beam of an antenna on a gimbal has a plane of its own, all over the same window
+  const framed = frame && [frame.a, frame.b].flatMap((x) => [x.data[0], x.data.at(-1)]).join();
+  const position = view.beams?.find((b) => b.theta_deg === c.theta && b.phi_deg === phi)?.port;
   const wall = c.show in WALLS ? WALLS[c.show as keyof typeof WALLS] : null;
   const map = at.wall_maps.reduce<(typeof at.wall_maps)[number] | null>((best, m) => {
     if (m.phi_deg !== phi) return best;
@@ -48,9 +51,13 @@ export function SceneView({ view }: { view: View }) {
 
   useEffect(() => {
     if (!stage) return;
-    drawParts(stage, view.meshes, lam, phi, frame && { a: frame.a.data, b: frame.b.data });
-    stage.look();
-  }, [stage, view, frame, lam, phi, c.theme]);
+    const window = frame && { a: frame.a.data, b: frame.b.data };
+    drawParts(stage, view.meshes, lam, phi, window, position);
+  }, [stage, view, frame, lam, phi, position, c.theme]);
+
+  useEffect(() => {
+    stage?.look(); // and keep the camera where the person puts it while the antenna turns
+  }, [stage, view, framed, lam, phi]);
 
   const panels = wall ? 'covered' : shown.join();
   useEffect(() => {
@@ -124,7 +131,7 @@ export function SceneView({ view }: { view: View }) {
     stage?.setSpeed(moving ? 0.6 : 0);
   }, [stage, moving]);
 
-  const now = useMemo(() => read(at, phi, c.theta), [at, phi, c.theta]);
+  const now = useMemo(() => read(at, phi, c.theta, view.beams), [at, phi, c.theta, view]);
   const options: { value: Show; label: string }[] = [
     { value: 'wave', label: 'The wave' },
     { value: 'strength', label: 'Field strength' },
@@ -163,7 +170,7 @@ export function SceneView({ view }: { view: View }) {
           options={options}
           onChange={(show) => c.set({ show })}
         />
-        <BeamSlider view={view} />
+        <BeamControl view={view} />
         {wall && map && map.theta_deg !== c.theta && (
           <p className="note">
             The wall was mapped for beams that were scanned. This is the nearest,{' '}
