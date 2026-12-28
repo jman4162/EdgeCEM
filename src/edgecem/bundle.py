@@ -233,10 +233,7 @@ def load_view(folder: str | Path) -> dict[str, Any]:
         raise ValueError(
             f"view version {view.get('version')!r} is not the version {VERSION} this release reads"
         )
-    for name, kind in _LABELS.items():
-        value = view.get(name)
-        if not isinstance(value, kind) or (name == "label" and not str(value).strip()):
-            raise ValueError(f"the view does not state {name}, so it must not be shown")
+    check_labels(view)
     summary = folder / "summary.json"
     if summary.is_file():
         ran = json.loads(summary.read_text())
@@ -245,6 +242,14 @@ def load_view(folder: str | Path) -> dict[str, Any]:
             raise ValueError("view.json belongs to a different run than summary.json")
     loaded: dict[str, Any] = _load(view, folder)
     return loaded
+
+
+def check_labels(what: dict[str, Any]) -> None:
+    """Refuse a result that does not state its status, expected error and approximations."""
+    for name, kind in _LABELS.items():
+        value = what.get(name)
+        if not isinstance(value, kind) or (name == "label" and not str(value).strip()):
+            raise ValueError(f"the view does not state {name}, so it must not be shown")
 
 
 def _load(node: Any, folder: Path) -> Any:
