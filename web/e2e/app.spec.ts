@@ -126,7 +126,7 @@ test('units change what is shown and not the design', async ({ page }) => {
 test('a material brings its values, and is refused where it has none', async ({ page }) => {
   await open(page);
   await page.getByLabel('Material of layer 1').selectOption('quartz_cyanate');
-  await expect(page.getByText(/3\.269, loss tangent 0\.004 at 10 GHz/)).toBeVisible();
+  await expect(page.getByText(/3\.269, loss tangent 0\.004 at 10\s*GHz/)).toBeVisible();
   await expect(verdict(page)).toContainText('leaves out the uncertainty');
   await page.getByText('Show what manufacturing limits do').click();
   await expect(page.locator('.plot .band')).toHaveCount(2);
