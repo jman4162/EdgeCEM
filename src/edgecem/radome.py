@@ -383,7 +383,6 @@ class _Wall:
         power barely flows, ``rays`` (same shape) supplies the direction instead. ``first`` marks
         fields that come from the antenna itself, which count toward :attr:`grazing_fraction`.
         """
-        n = self.normals[:, :, None]
         frame = self.frame(e, h, rays)
         side, c, te, tm = frame.side, frame.cos, frame.te, frame.tm
         if first:
@@ -408,16 +407,17 @@ class _Wall:
         back_h = r_te * h_te + r_tm * h_tm
         on_e = (pick("t_te") - 1) * e_te + (pick("t_tm") - 1) * e_tm
         on_h = (pick("t_te") - 1) * h_te + (pick("t_tm") - 1) * h_tm
-        out = n * side[:, None, :]
+        back = self._currents(frame, back_e, back_h)
+        return self._currents(frame, on_e + back_e, on_h + back_h), back
+
+    def _currents(self, frame: _Frame, de: ComplexArray, dh: ComplexArray) -> _Currents:
+        """Currents that make the fields jump by ``de`` and ``dh`` where the wave leaves."""
+        out = self.normals[:, :, None] * frame.side[:, None, :]
         w = self.area[:, None, None]
-
-        def currents(de: ComplexArray, dh: ComplexArray) -> tuple[ComplexArray, ComplexArray]:
-            return (
-                np.ascontiguousarray(w * np.cross(out, dh, axis=1)),
-                np.ascontiguousarray(-w * np.cross(out, de, axis=1)),
-            )
-
-        return currents(on_e + back_e, on_h + back_h), currents(back_e, back_h)
+        return (
+            np.ascontiguousarray(w * np.cross(out, dh, axis=1)),
+            np.ascontiguousarray(-w * np.cross(out, de, axis=1)),
+        )
 
     def _record_grazing(self, flux: FloatArray, c: FloatArray) -> None:
         power = self.area[:, None] * flux

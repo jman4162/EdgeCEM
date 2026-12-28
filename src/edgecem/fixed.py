@@ -30,6 +30,7 @@ from edgecem.radome import (
 )
 from edgecem.results import AccuracyWarning, ComplexArray, Diagnostics, FloatArray, directions
 from edgecem.sources import PointSources
+from edgecem.walls import SmoothWall
 
 GROUP = 1.0  # wavelengths; sources closer than this share a direction of travel at the wall
 
@@ -227,26 +228,27 @@ def cover_fixed(
 ) -> FixedAntenna:
     """Put a radome around an antenna whose radiating currents are given.
 
-    The wall is treated as in :func:`edgecem.radome.cover`. The antenna is divided into groups one
-    wavelength across, and the wall answers each group with its own direction of travel. That is
-    closer to the exact answer than one direction for the whole antenna, whose field near the wall
-    is a mixture of directions.
+    The antenna is divided into groups one wavelength across, and the wall answers each group with
+    its own direction of travel. That is closer to the exact answer than one direction for the whole
+    antenna, whose field near the wall is a mixture of directions. The answer includes how the wave
+    changes along the wall, to first order (see :mod:`edgecem.walls`), which
+    :func:`edgecem.radome.cover` leaves out. Waves that the wall sends on to itself are treated as
+    there.
     """
     k, lam = wavenumber(antenna.frequency), wavelength(antenna.frequency)
     pts = np.ascontiguousarray(radome.mesh.centroids)
     nrm = np.ascontiguousarray(radome.mesh.normals)
     notes: list[str] = []
     _check_geometry(antenna, radome, notes)
-    wall = _Wall(radome.stack, antenna.frequency, nrm, radome.mesh.areas)
+    wall = SmoothWall(pts, _Wall(radome.stack, antenna.frequency, nrm, radome.mesh.areas))
     shape = (len(pts), 3, antenna.own.n_cases)
     e_own, h_own, j, m, back_e, back_h = (np.zeros(shape, dtype=complex) for _ in range(6))
     for part, cases in _parts(antenna, GROUP * lam):
         e, h = part.fields(k, pts)
         rays = pts - part.points.mean(axis=0)
-        rays = np.repeat(
-            (rays / np.linalg.norm(rays, axis=1, keepdims=True))[:, :, None], e.shape[2], 2
-        )
-        (j1, m1), back = wall.respond(e, h, rays, first=True)
+        distance = np.linalg.norm(rays, axis=1)
+        rays = np.repeat((rays / distance[:, None])[:, :, None], e.shape[2], 2)
+        (j1, m1), back = wall.respond_to(e, h, rays, distance)
         for total, more in (
             (e_own, e),
             (h_own, h),

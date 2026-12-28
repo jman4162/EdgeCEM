@@ -126,9 +126,9 @@ def test_dish_in_a_shell_against_the_exact_series(wall):
     """Off-centre and turned, so that no symmetry helps."""
     a = aperture_antenna(DISH, F, [(np.radians(30), 0.0)], arm=1.0)
     exact, got = in_shell(a, wall, 3.0), cover_fixed(a, Radome.dome(wall, 3.0, 0.2, np.pi))
-    assert beam_error(a, exact, got, 30) < 0.2
+    assert beam_error(a, exact, got, 30) < 0.06
     want, have = (np.degrees(boresight_error(a, x, np.radians(30), 0.0)) for x in (exact, got))
-    np.testing.assert_allclose(have, want, atol=0.1)
+    np.testing.assert_allclose(have, want, atol=0.05)
 
 
 @pytest.mark.slow
@@ -141,10 +141,10 @@ def test_dish_under_an_ogive_against_the_moment_method():
     fast = cover_fixed(a, radome)
     want, have = (compare(a, x, [0, 10, 20]).insertion_loss for x in (full, fast))
     assert want.min() > 0.4
-    np.testing.assert_allclose(have, want, atol=0.15)
+    np.testing.assert_allclose(have, want, atol=0.03)
     shift = [
         [np.degrees(boresight_error(a, x, np.radians(t), 0.0)[0]) for t in (0, 10, 20)]
         for x in (full, fast)
     ]
     assert min(shift[0]) < -0.5
-    np.testing.assert_allclose(shift[1], shift[0], atol=0.06)
+    np.testing.assert_allclose(shift[1], shift[0], atol=0.03)
