@@ -7,6 +7,8 @@ compiled extension without touching the rest of the package.
 from __future__ import annotations
 
 import math
+from types import FunctionType
+from typing import Any
 
 import numpy as np
 from numba import njit, prange
@@ -322,6 +324,23 @@ def radiation_vector(k, directions, src, jdl):
                 for c in range(nc):
                     out[i, a, c] += w * jdl[s, a, c]
     return out
+
+
+def _alone(kernel: Any) -> Any:
+    """The same kernel on one thread, under a name of its own.
+
+    Numba aborts the process if two threads of it enter parallel code. Planning may happen while
+    something else solves, so it must use these. The cache tells kernels apart by name only.
+    """
+    f = kernel.py_func
+    name = f.__name__ + "_alone"
+    out = FunctionType(f.__code__, f.__globals__, name, f.__defaults__)
+    out.__qualname__, out.__module__ = name, f.__module__
+    return njit(cache=True)(out)
+
+
+dipole_fields_alone = _alone(dipole_fields)
+radiation_vector_alone = _alone(radiation_vector)
 
 
 @njit(cache=True, parallel=True)

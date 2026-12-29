@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -81,43 +82,92 @@ class PointSources:
         """Whether magnetic currents are present."""
         return len(self.mdl) == len(self.points) and len(self.points) > 0
 
-    def fields(self, k: float, points: FloatArray) -> tuple[ComplexArray, ComplexArray]:
-        """Exact near-zone E and H at ``points``."""
-        e, h = kernels.dipole_fields(
-            k, ETA0, np.ascontiguousarray(points), self.points, self.jdl, self.mdl
-        )
+    def fields(
+        self, k: float, points: FloatArray, alone: bool = False
+    ) -> tuple[ComplexArray, ComplexArray]:
+        """Exact near-zone E and H at ``points``.
+
+        ``alone`` keeps to one thread, here and below, for work that may run beside a solve.
+        """
+        kernel = kernels.dipole_fields_alone if alone else kernels.dipole_fields
+        e, h = kernel(k, ETA0, np.ascontiguousarray(points), self.points, self.jdl, self.mdl)
         return e, h
 
-    def far_field(self, k: float, theta: ArrayLike, phi: ArrayLike) -> tuple[ComplexArray, ...]:
+    def far_field(
+        self, k: float, theta: ArrayLike, phi: ArrayLike, alone: bool = False
+    ) -> tuple[ComplexArray, ...]:
         """``F_theta`` and ``F_phi`` in volts for matching 1-D direction arrays.
 
         Each result has shape (n_directions, n_cases).
         """
+        kernel = kernels.radiation_vector_alone if alone else kernels.radiation_vector
         t, p = np.asarray(theta, float).ravel(), np.asarray(phi, float).ravel()
         th, ph = spherical_basis(t, p)
         r = np.ascontiguousarray(np.cross(th, ph))
-        n = kernels.radiation_vector(k, r, self.points, self.jdl)
+        n = kernel(k, r, self.points, self.jdl)
         c = -1j * k / (4 * np.pi)
         f_t = c * ETA0 * np.einsum("ia,iac->ic", th, n)
         f_p = c * ETA0 * np.einsum("ia,iac->ic", ph, n)
         if self.has_magnetic:
-            m = kernels.radiation_vector(k, r, self.points, self.mdl)
+            m = kernel(k, r, self.points, self.mdl)
             f_t += c * np.einsum("ia,iac->ic", ph, m)
             f_p -= c * np.einsum("ia,iac->ic", th, m)
         return f_t, f_p
 
-    def radiated_power(self, k: float) -> FloatArray:
-        """Power through the far sphere in watts per excitation, integrated exactly.
+    def radiated_power(self, k: float, alone: bool = False) -> FloatArray:
+        """Power through the far sphere in watts per excitation, integrated exactly."""
+        _, _, weight, intensity = self.all_around(k, alone)
+        out: FloatArray = weight @ intensity
+        return out
 
-        The quadrature order follows from the size of the source region.
+    def all_around(
+        self, k: float, alone: bool = False
+    ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+        """Directions ``theta`` and ``phi``, their solid angles, and the watts per steradian there.
+
+        There are enough directions for the size of the source region to integrate exactly.
         """
         lo, hi = self.points.min(axis=0), self.points.max(axis=0)
         centre = 0.5 * (lo + hi)
         ka = k * 0.5 * float(np.linalg.norm(hi - lo))
         t, p, w = sphere_grid(int(np.ceil(ka + 6 * ka ** (1 / 3))) + 8)
-        f_t, f_p = PointSources(self.points - centre, self.jdl, self.mdl).far_field(k, t, p)
-        out: FloatArray = w @ (np.abs(f_t) ** 2 + np.abs(f_p) ** 2) / (2 * ETA0)
-        return out
+        f_t, f_p = PointSources(self.points - centre, self.jdl, self.mdl).far_field(k, t, p, alone)
+        return t, p, w, (np.abs(f_t) ** 2 + np.abs(f_p) ** 2) / (2 * ETA0)
+
+    def beamwidth(
+        self, k: float, centre: FloatArray, across: FloatArray, alone: bool = False
+    ) -> float:
+        """Half-power width in radians of the beam along ``centre``, in the direction ``across``.
+
+        Both are unit vectors at right angles. This is for a single excitation. A side on which the
+        power does not fall to half within a right angle counts as a right angle.
+        """
+
+        def power(a: FloatArray) -> FloatArray:
+            d = np.cos(a)[:, None] * centre + np.sin(a)[:, None] * across
+            t, p = np.arccos(np.clip(d[:, 2], -1, 1)), np.arctan2(d[:, 1], d[:, 0])
+            f_t, f_p = self.far_field(k, t, p, alone)
+            out: FloatArray = np.abs(f_t[:, 0]) ** 2 + np.abs(f_p[:, 0]) ** 2
+            return out
+
+        half = 0.5 * power(np.zeros(1))[0]
+        # only how the sources lie within this plane sets how fast the pattern changes in it
+        within = self.points @ np.column_stack([centre, across])
+        extent = k * float(np.linalg.norm(np.ptp(within, axis=0)))
+        angles = np.linspace(0, np.pi / 2, 1 + max(180, math.ceil(4 * extent)))
+        width = 0.0
+        for side in (1, -1):
+            for i in range(0, len(angles) - 1, 32):  # stop as soon as it has fallen
+                a = angles[i : i + 33]
+                values = power(side * a)
+                low = np.flatnonzero(values < half)
+                if len(low):
+                    j = low[0]  # never the first, which was the last of those before
+                    width += float(np.interp(half, values[[j, j - 1]], a[[j, j - 1]]))
+                    break
+            else:
+                width += np.pi / 2
+        return width
 
     def combine(self, weights: ArrayLike) -> PointSources:
         """Superpose the excitations with complex ``weights`` (n_cases,) or (n_cases, m)."""

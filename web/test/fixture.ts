@@ -15,7 +15,7 @@ export interface Expected {
 }
 
 /** A run that Python wrote, with what Python makes of it; see scripts/web_fixture.py. */
-export function fixture(): { payload: Payload; expected: Expected } {
-  const text = readFileSync(new URL('./fixture.json', import.meta.url), 'utf8');
+export function fixture(name = 'fixture'): { payload: Payload; expected: Expected } {
+  const text = readFileSync(new URL(`./${name}.json`, import.meta.url), 'utf8');
   return JSON.parse(text) as { payload: Payload; expected: Expected };
 }

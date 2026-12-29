@@ -5,11 +5,13 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from edgecem import planner
+from edgecem import planner, planner_fixed
+from edgecem.interop.nearfield import CLEAR, COLUMNS, NearField, read_csv, read_hfss, write_csv
 from edgecem.layers import LayerStack
 from edgecem.materials import LIBRARY, Material, materials_in, wall_of
 from edgecem.problem import LayerSpec
@@ -50,6 +52,31 @@ EXAMPLE: dict[str, Any] = {
     "scan": {"theta_deg": [0, 20, 40], "phi_deg": [0, 90]},
     "accuracy_db": 1.5,
 }
+# a dish on a gimbal under a sandwich nose cone, much smaller than on an airliner
+EXAMPLE_APERTURE: dict[str, Any] = {
+    "frequencies_hz": [9.4e9],
+    "aperture": {
+        "shape": "circular",
+        "size_x_m": 0.1,
+        "edge_taper_db": 10.0,
+        "polarization_deg": 90.0,
+        "arm_m": 0.01,
+    },
+    "radome": {
+        "shape": "ogive",
+        "radius_m": 0.08,
+        "length_m": 0.17,
+        "offset_z_m": -0.03,
+        "layers": [
+            {"thickness_m": 0.0008, "eps_r": 3.3, "loss_tangent": 0.005},
+            {"thickness_m": 0.006, "eps_r": 1.07, "loss_tangent": 0.004},
+            {"thickness_m": 0.0008, "eps_r": 3.3, "loss_tangent": 0.005},
+        ],
+    },
+    "scan": {"theta_deg": [0, 20, 40], "phi_deg": [0, 90]},
+    "accuracy_db": 1.0,
+}
+EXAMPLES = {"array": EXAMPLE, "aperture": EXAMPLE_APERTURE}
 
 
 def capabilities() -> dict[str, Any]:
@@ -62,6 +89,7 @@ def capabilities() -> dict[str, Any]:
         planner.SHEET,
         planner.PO,
         planner.PO_OPEN,
+        *planner_fixed.METHODS,
     )
     return {
         "methods": [
@@ -75,10 +103,18 @@ def capabilities() -> dict[str, Any]:
             for m in methods
         ],
         "elements": ["dipole", "vivaldi"],
+        "antennas": {
+            "array": "solved in full, steered electronically",
+            "aperture": "circular or rectangular with a given field, turned by a gimbal; it has "
+            "monopulse difference beams",
+            "near_field": f"imported from a .csv file, turned by a gimbal. Columns: {COLUMNS}",
+        },
         "radomes": ["flat", "dome", "ogive"],
         "platforms": ["plate", "box", "cylinder", "sphere", "file"],
         "not_supported": [
-            "antennas printed on dielectric substrates",
+            "antennas printed on dielectric substrates, unless their near field is imported",
+            "a platform near an aperture or an imported near field",
+            "scattering by the hardware of an aperture or of an imported antenna",
             "frequency-selective radomes",
             "radome walls that reflect strongly, unless they suit the thin-sheet model",
             "edge diffraction and creeping waves in physical optics",
@@ -90,6 +126,56 @@ def capabilities() -> dict[str, Any]:
             for m in LIBRARY.values()
         ],
         "example_problem": EXAMPLE,
+        "example_aperture_problem": EXAMPLE_APERTURE,
+    }
+
+
+def near_field(
+    source: str | Path, out: str | Path | None = None, replace: bool = False
+) -> dict[str, Any]:
+    """Check an antenna's near field, and write it as the CSV file that a problem can name.
+
+    ``source`` is such a file or an HFSS ``.and`` description. A field that cannot be that of an
+    antenna inside its surface raises ``ValueError``, and nothing is written. So does an ``out``
+    that exists, unless ``replace`` is set.
+    """
+    source = Path(source)
+    kind = source.suffix.lower()
+    if kind not in (".csv", ".and"):
+        raise ValueError("a near field is a .csv file, or a .and file that HFSS exports")
+    if out is not None and Path(out).suffix.lower() != ".csv":
+        raise ValueError(f"near fields are written as .csv files; {Path(out).name!r} is not one")
+    if out is not None and Path(out).exists() and not replace:
+        raise ValueError(f"{Path(out).name} exists; give another name, or ask to replace it")
+    fields = read_csv(source) if kind == ".csv" else read_hfss(source)
+    rows = [_field_facts(d) for d in fields]
+    reply: dict[str, Any] = {"status": "ok", "frequencies": rows}
+    warnings = []
+    if any(r["convention_unclear"] for r in rows):
+        warnings.append(
+            "the samples do not tell whether their phases are for exp(+j omega t), so a problem "
+            "that names them is refused; give finer samples or a surface closer to the antenna"
+        )
+    if (most := max(r["samples"] for r in rows)) > planner.MAX_MESH_TRIANGLES:
+        warnings.append(
+            f"there are {most:,} samples at one frequency, and a problem that names more than "
+            f"{planner.MAX_MESH_TRIANGLES:,} is refused; give coarser samples"
+        )
+    if warnings:
+        reply |= {"status": "suspect", "warnings": warnings}
+    if out is not None:
+        reply["file"] = str(write_csv(out, fields, f"from {source.name}"))
+    return reply
+
+
+def _field_facts(d: NearField) -> dict[str, Any]:
+    facts = d.check()
+    return {
+        "frequency_hz": d.frequency,
+        "samples": len(d.points),
+        "size_m": [float(x) for x in np.ptp(d.points, axis=0)],
+        **facts,
+        "convention_unclear": facts["opposite_convention_leaves_times"] < CLEAR,
     }
 
 

@@ -28,4 +28,6 @@ export function length(metres: number): string {
 /** Millimetres with no zeros at the end, for walls that differ by a fraction of one. */
 export const mm = (metres: number): string => `${+(metres * 1000).toFixed(2)}\u00a0mm`;
 
-export const sentence = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+/** With a capital, unless it starts with the name of a field such as `radome.layers`. */
+export const sentence = (text: string): string =>
+  /^\w+[._]\w/.test(text) ? text : text.charAt(0).toUpperCase() + text.slice(1);

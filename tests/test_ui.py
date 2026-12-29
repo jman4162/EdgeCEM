@@ -17,7 +17,8 @@ import pytest
 from edgecem import planner, report
 from edgecem.problem import LayerSpec
 from edgecem.tolerance import Tolerance
-from edgecem.tools import EXAMPLE, wall_response
+from edgecem.tools import EXAMPLE, EXAMPLE_APERTURE, wall_response
+from near_field_file import write_dish
 
 starlette = pytest.importorskip("starlette.testclient")
 from edgecem.ui import server
@@ -138,6 +139,11 @@ def test_the_preview_is_the_mesh_that_would_be_solved(client):
             "outside the workspace",
         ),
         (EXAMPLE | {"platform": {"shape": "file", "path": "none.step"}}, "no file"),
+        (
+            {"frequencies_hz": [10e9], "near_field": {"path": "../dish.csv"}},
+            "outside the workspace",
+        ),
+        ({"frequencies_hz": [10e9], "near_field": {"path": "none.csv"}}, "no file"),
     ],
 )
 def test_problems_that_cannot_be_planned_say_why(client, problem, why):
@@ -381,3 +387,22 @@ def test_a_run_shown_again_names_its_material_file(client, tmp_path):
     shown = client.get("/api/runs/own/view").json()["run"]["problem"]["radome"]["layers"][0]
     assert shown["material"] == "materials/mine.csv"
     assert str(tmp_path) not in client.get("/api/runs/own/report").text
+
+
+def test_a_dish_is_previewed_at_each_position_of_its_gimbal(client):
+    reply = client.post("/api/plan", json={"problem": EXAMPLE_APERTURE}).json()
+    assert reply["plan"]["feasible"]
+    regions = reply["meshes"]["array"]["regions"]
+    assert len(regions) == 5  # straight ahead, and two angles in two planes
+    assert all(r.startswith("beam ") for r in regions)
+
+
+def test_a_near_field_from_plan_to_report(client, tmp_path):
+    write_dish(tmp_path / "dish.csv")
+    problem = {"frequencies_hz": [10e9], "near_field": {"path": "dish.csv"}}
+    assert client.post("/api/plan", json={"problem": problem}).json()["plan"]["feasible"]
+    client.post("/api/runs", json={"problem": problem, "run_id": "dish"})
+    assert wait(client, "dish")["state"] == "finished"
+    run = client.get("/api/runs/dish/view").json()["run"]
+    assert run["problem"]["near_field"]["path"] == "dish.csv"
+    assert str(tmp_path) not in client.get("/api/runs/dish/report").text

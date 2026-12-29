@@ -98,7 +98,8 @@ export async function begin(made: Api): Promise<void> {
   let problem = start.capabilities.example_problem;
   try {
     const kept = JSON.parse(sessionStorage.getItem(KEPT) ?? 'null') as Problem | null;
-    if (kept?.array && kept.frequencies_hz.length) problem = kept;
+    const antenna = kept?.array ?? kept?.aperture ?? kept?.near_field;
+    if (kept && antenna && kept.frequencies_hz.length) problem = kept;
   } catch {
     // a damaged copy is not worth more than the example
   }
@@ -204,25 +205,43 @@ export function setLimits(limits: Limits | null): void {
 
 let following = false;
 let askAgain = false;
+let wake: (() => void) | undefined;
 
-/** Asks for the state of running jobs until none is left. */
+/**
+ * Asks for the state of running jobs until none is left. One that gets no answer may have ended
+ * since, so it keeps asking, less and less often.
+ */
 export async function follow(): Promise<void> {
   askAgain = true; // an answer on its way may be older than what the caller wants to see
+  wake?.();
   if (following) return;
   following = true;
+  let missed = 0;
+  let said: string | null = null;
   try {
     for (;;) {
       askAgain = false;
-      const { runs, jobs } = await api().runs();
-      set({ runs, jobs });
-      if (askAgain) continue;
-      if (!jobs.some((j) => j.state === 'running')) return;
-      await new Promise((done) => setTimeout(done, 700));
+      try {
+        const { runs, jobs } = await api().runs();
+        set({ runs, jobs });
+        if (said !== null && get().trouble === said) set({ trouble: null });
+        missed = 0;
+        said = null;
+      } catch (error) {
+        missed++;
+        said = words(error);
+        set({ trouble: said });
+      }
+      if (askAgain && !missed) continue;
+      if (!get().jobs.some((j) => j.state === 'running')) return;
+      await new Promise<void>((done) => {
+        wake = done;
+        setTimeout(done, Math.min(700 * 2 ** missed, 15_000));
+      });
     }
-  } catch (error) {
-    set({ trouble: words(error) });
   } finally {
     following = false;
+    wake = undefined;
   }
 }
 

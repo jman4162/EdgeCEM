@@ -26,14 +26,18 @@ from typing import Any
 
 import numpy as np
 
+from edgecem import planner_fixed
 from edgecem.array import ArrayBehaviour, ArrayResult, FiniteArray, ScanReport
 from edgecem.bundle import check_fields, clear_view, write_view
 from edgecem.cad import load_mesh
 from edgecem.constants import wavelength
+from edgecem.fixed import FixedAntenna
 from edgecem.installed import InstalledResult, _ray_origins, install
+from edgecem.interop.nearfield import NearField
 from edgecem.interop.touchstone import write_touchstone
 from edgecem.materials import Material, material, materials_in, wall_of
 from edgecem.mesh import Mesh, clearance, encloses, merge
+from edgecem.methods import Method
 from edgecem.mom import estimate_memory, physical_memory
 from edgecem.primitives import box, cylinder, plate, sphere, strip_dipole, vivaldi
 from edgecem.problem import PlatformSpec, Problem, RadomeSpec
@@ -53,17 +57,6 @@ from edgecem.rwg import build_rwg
 
 MAX_MESH_TRIANGLES = 100_000
 _MAX_TOTAL_TRIANGLES = 150_000
-
-
-@dataclass(frozen=True)
-class Method:
-    """A solver and what was measured about it. ``error_db`` is for the main-beam gain."""
-
-    name: str
-    error_db: float
-    evidence: str
-    approximations: tuple[str, ...] = ()
-    pointing: str = ""
 
 
 MOM = Method(
@@ -205,6 +198,11 @@ class Plan:
 
 def _couplings(choice: Choice) -> list[str]:
     wall, body = choice.solvers.get("radome"), choice.solvers.get("platform")
+    if "antenna" in choice.solvers:
+        out = ["nothing acts back on the antenna, whose field is given"]
+        if wall is not None:
+            out.append("the parts of the radome act on each other, iterated to convergence")
+        return out
     out = ["all array elements interact fully"]
     if wall is SHEET:
         out.append("array and radome interact fully")
@@ -227,6 +225,7 @@ class Geometry:
     radome: Radome | None
     platform: Mesh | None
     facts: dict[str, Any] = field(default_factory=dict)
+    near_fields: tuple[NearField, ...] = ()  # as they were read, one for each frequency
 
     @property
     def materials(self) -> list[Material]:
@@ -238,8 +237,9 @@ def _memory_limit_gb(p: Problem) -> float:
     return 0.5 * physical_memory() / 1e9 if p.memory_limit_gb is None else p.memory_limit_gb
 
 
-def _estimate_triangles(problem: Problem, short: float) -> dict[str, int]:
-    """Cheap analytical triangle count estimates used to refuse huge problems before meshing."""
+def _array_triangles(problem: Problem, short: float) -> int:
+    """Roughly how many triangles the elements and their ground plane need."""
+    assert problem.array is not None
     a, e = problem.array, problem.array.element
     middle = wavelength(0.5 * (min(problem.frequencies_hz) + max(problem.frequencies_hz)))
     edge = 0.13 * short
@@ -258,7 +258,12 @@ def _estimate_triangles(problem: Problem, short: float) -> dict[str, int]:
         if a.ground_spacing_m is not None:
             gx, gy = a.nx * a.dx_m + 2 * margin, a.ny * a.dy_m + 2 * margin
             arr_tris += 2 * math.ceil(gx / edge) * math.ceil(gy / edge)
-    out = {"array": int(arr_tris)}
+    return int(arr_tris)
+
+
+def _estimate_triangles(problem: Problem, short: float) -> dict[str, int]:
+    """Cheap analytical triangle count estimates used to refuse huge problems before meshing."""
+    out = {} if problem.array is None else {"array": _array_triangles(problem, short)}
     r_edge = 0.14 * short
     if problem.radome is not None:
         r = problem.radome
@@ -299,7 +304,7 @@ def _estimate_triangles(problem: Problem, short: float) -> dict[str, int]:
     return out
 
 
-def _pre_mesh_refusal(p: Problem) -> Plan | None:
+def _pre_mesh_refusal(p: Problem, near: tuple[NearField, ...] = ()) -> Plan | None:
     """Return an infeasible Plan without building huge meshes when limits cannot be met."""
     short = wavelength(max(p.frequencies_hz))
     long = wavelength(min(p.frequencies_hz))
@@ -319,6 +324,8 @@ def _pre_mesh_refusal(p: Problem) -> Plan | None:
             for f in p.frequencies_hz
             if not m.covers(f)
         ]
+    if p.array is None:
+        return _refuse_fixed_early(p, near, est, reasons)
     total = sum(est.values())
     if not reasons and total > _MAX_TOTAL_TRIANGLES:
         reasons.append(
@@ -367,11 +374,45 @@ def _pre_mesh_refusal(p: Problem) -> Plan | None:
     return Plan(p, None, (rejected,), (), Geometry(None, None, None, facts))
 
 
-def build_geometry(problem: Problem) -> Geometry:
-    """Create every mesh the solvers need, sized for the highest frequency."""
+def _refuse_fixed_early(
+    p: Problem, near: tuple[NearField, ...], est: dict[str, int], reasons: list[str]
+) -> Plan | None:
+    """The same for an antenna whose field is given."""
+    sources = planner_fixed.source_count(p, near)
+    if sources > MAX_MESH_TRIANGLES:
+        reasons.append(
+            f"the antenna needs roughly {sources:,} point sources, above the limit of "
+            f"{MAX_MESH_TRIANGLES:,}"
+        )
+    if p.platform is not None:
+        reasons.append(
+            "a platform is supported only with an array; how a given antenna field lights one has "
+            "not been checked"
+        )
+    if not reasons:
+        return None
+    solvers = {"antenna": planner_fixed.antenna_method(p)}
+    if p.radome is not None:
+        solvers["radome"] = planner_fixed.wall_method(p.radome)
+    facts: dict[str, Any] = {
+        "longest_wavelength_m": wavelength(min(p.frequencies_hz)),
+        "shortest_wavelength_m": wavelength(max(p.frequencies_hz)),
+        "estimated_triangles": est,
+        "estimated_sources": sources,
+    }
+    rejected = Choice(solvers, 0, 0.0, 0.0, "double", tuple(reasons))
+    return Plan(p, None, (rejected,), (), Geometry(None, None, None, facts))
+
+
+def build_geometry(problem: Problem, near: tuple[NearField, ...] = ()) -> Geometry:
+    """Create every mesh the solvers need, sized for the highest frequency.
+
+    ``near`` is the imported near field at each frequency, if that is the antenna.
+    """
     short = wavelength(max(problem.frequencies_hz))
     long = wavelength(min(problem.frequencies_hz))
-    array = _build_array(problem, short)
+    fixed = None if problem.array is not None else planner_fixed.placement(problem, near)
+    array = _build_array(problem, short) if fixed is None else fixed.array
     radome = None if problem.radome is None else _build_radome(problem.radome, 0.14 * short)
     platform = None
     if problem.platform is not None:
@@ -383,10 +424,15 @@ def build_geometry(problem: Problem) -> Geometry:
     facts: dict[str, Any] = {
         "longest_wavelength_m": long,
         "shortest_wavelength_m": short,
-        "elements": array.n_elements,
-        "spacing_wavelengths_at_top": [round(d / short, 3) for d in array.lattice or ()],
-        "ground_margin_wavelengths": round(_ground_margin(problem, short) / long, 3),
     }
+    if fixed is None:
+        facts |= {
+            "elements": array.n_elements,
+            "spacing_wavelengths_at_top": [round(d / short, 3) for d in array.lattice or ()],
+            "ground_margin_wavelengths": round(_ground_margin(problem, short) / long, 3),
+        }
+    else:
+        facts |= planner_fixed.facts(problem, fixed, near, radome)
     if radome is not None and problem.radome is not None:
         optical = sum(
             np.sqrt(x.eps_r) * x.thickness for x in radome.stack.at(max(problem.frequencies_hz))
@@ -412,7 +458,7 @@ def build_geometry(problem: Problem) -> Geometry:
             if (why := reflects_too_much(radome.stack, f)) is not None
         ]
         facts["radome_thin_sheet_check_deg"] = round(float(np.degrees(check_up_to)), 1)
-        if problem.radome.shape == "flat":
+        if problem.radome.shape == "flat" and problem.array is not None:
             assert problem.radome.size_x_m is not None
             assert problem.radome.size_y_m is not None
             foot_x = float(np.ptp(array.positions[:, 0])) + problem.array.dx_m
@@ -451,7 +497,7 @@ def build_geometry(problem: Problem) -> Geometry:
             facts["radome_to_platform_wavelengths"] = _gap(
                 radome.mesh, platform, long, radome.stack.thickness / 2
             )
-    return Geometry(array, radome, platform, facts)
+    return Geometry(array, radome, platform, facts, near)
 
 
 def _materials(p: Problem) -> list[Material]:
@@ -463,6 +509,7 @@ def _materials(p: Problem) -> list[Material]:
 def _ground_margin(p: Problem, short: float) -> float:
     """How far the ground plane reaches beyond the outer cells, or 0 without one."""
     a = p.array
+    assert a is not None
     backed = a.ground if a.element.type == "vivaldi" else a.ground_spacing_m is not None
     if not backed:
         return 0.0
@@ -480,6 +527,7 @@ def _gap(a: Mesh, b: Mesh, lam: float, less: float = 0.0) -> float:
 
 
 def _build_array(problem: Problem, short: float) -> FiniteArray:
+    assert problem.array is not None
     a, e = problem.array, problem.array.element
     middle = wavelength(0.5 * (min(problem.frequencies_hz) + max(problem.frequencies_hz)))
     margin = _ground_margin(problem, short)
@@ -547,12 +595,18 @@ def _build_platform(p: PlatformSpec, edge: float) -> Mesh:
 def plan(problem: Problem | dict[str, Any]) -> Plan:
     """Choose a solver for every domain of ``problem``."""
     p = problem if isinstance(problem, Problem) else Problem.from_dict(problem)
-    refused = _pre_mesh_refusal(p)
+    near = planner_fixed.near_fields(p)
+    refused = _pre_mesh_refusal(p, near)
     if refused is not None:
         return refused
-    geometry = build_geometry(p)
+    geometry = build_geometry(p, near)
     # now, because a file may change or go away later, and with the materials as they were read
     digest = problem_hash(p, geometry.materials)
+    if p.array is None:
+        only = _assess_fixed(p, geometry)
+        fits = not only.objections
+        notes = _general_notes(geometry) + tuple(planner_fixed.notes(p))
+        return Plan(p, only if fits else None, () if fits else (only,), notes, geometry, digest)
     walls: list[Method | None] = [None]
     if p.radome is not None:
         walls = [_local_wall(p.radome, geometry.facts["longest_wavelength_m"]), SHEET]
@@ -572,6 +626,33 @@ def plan(problem: Problem | dict[str, Any]) -> Plan:
             c = Choice(c.solvers, c.unknowns, c.memory_gb, c.minutes, c.precision, (more,))
         rejected.append(c)
     return Plan(p, chosen, tuple(rejected), _notes(p, geometry), geometry, digest)
+
+
+def _assess_fixed(p: Problem, g: Geometry) -> Choice:
+    """The one way to solve an antenna whose field is given, and any reasons against it."""
+    solvers = {"antenna": planner_fixed.antenna_method(p)}
+    if p.radome is not None:
+        solvers["radome"] = planner_fixed.wall_method(p.radome)
+    against = planner_fixed.objections(p, g.facts)
+    wall = 0 if g.radome is None else g.radome.mesh.n_triangles
+    ports = 4 if p.aperture is not None else 1
+    cases = ports * g.facts["gimbal_positions"]
+    sources = planner_fixed.source_count(p, g.near_fields)
+    memory = planner_fixed.memory_gb(cases, wall, sources * g.facts["gimbal_positions"])
+    limit = _memory_limit_gb(p)
+    if memory > limit:
+        against.append(
+            f"{g.facts['gimbal_positions']} gimbal positions need {memory:.1f} GB and the limit is "
+            f"{limit:.1f} GB; scan fewer angles at a time"
+        )
+    minutes = planner_fixed.minutes(p, sources, cases, wall)
+    if minutes > p.time_limit_min:
+        against.append(f"about {minutes:.0f} min against a limit of {p.time_limit_min:g}")
+    # unknowns: two components of the electric and of the magnetic current on each triangle
+    out = Choice(solvers, 4 * wall, memory, minutes, "double", ())
+    if out.error_db > p.accuracy_db:
+        against.append(f"expected error {out.error_db} dB is above the goal of {p.accuracy_db} dB")
+    return replace(out, objections=tuple(against))
 
 
 def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -> Choice:
@@ -755,11 +836,23 @@ def _notes(p: Problem, g: Geometry) -> tuple[str, ...]:
             f"at {top / 1e9:g} GHz"
         )
     a = p.array
+    assert a is not None
     if a.element.type == "dipole" and a.ground_spacing_m is None:
         notes.append(
             "the dipoles have no ground plane, so they radiate up and down alike; set "
             "array.ground_spacing_m to add one"
         )
+    if widest > 60:
+        notes.append(
+            "beams beyond 60 degrees broaden and pull away from the commanded angle on a small "
+            "array; read beam_theta_deg rather than assuming the command was met"
+        )
+    return (*notes, *_general_notes(g))
+
+
+def _general_notes(g: Geometry) -> tuple[str, ...]:
+    """What to know whatever the antenna."""
+    notes = []
     known = [
         m.name + (" (not stated)" if m.eps_r_error is None else f" ({100 * m.eps_r_error:.2g}%)")
         for m in g.materials
@@ -768,11 +861,6 @@ def _notes(p: Problem, g: Geometry) -> tuple[str, ...]:
         notes.append(
             "the expected error is that of the solvers and leaves out the uncertainty in the "
             f"permittivity of {', '.join(known)}; 'edgecem wall --tolerance' shows what it does"
-        )
-    if widest > 60:
-        notes.append(
-            "beams beyond 60 degrees broaden and pull away from the commanded angle on a small "
-            "array; read beam_theta_deg rather than assuming the command was met"
         )
     return tuple(notes)
 
@@ -823,9 +911,9 @@ def run(
 ) -> Outcome:
     """Execute a plan, check the results, and optionally write them to ``out_dir``.
 
-    Files written: ``summary.json``, the S-parameters as Touchstone, one far-field cut table per
-    frequency for the first scan angle, and ``view.json`` with the arrays that pictures need
-    (see :mod:`edgecem.bundle`). ``fields`` adds near fields to those, which takes longer.
+    Files written: ``summary.json``, the S-parameters of an array as Touchstone, one far-field cut
+    table per frequency for the first scan angle, and ``view.json`` with the arrays that pictures
+    need (see :mod:`edgecem.bundle`). ``fields`` adds near fields to those, which takes longer.
     """
     work = work if isinstance(work, Plan) else plan(work)
     if work.choice is None:
@@ -866,7 +954,7 @@ def run(
 
 
 def problem_hash(problem: Problem, materials: Sequence[Material] | None = None) -> str:
-    """SHA-256 of a problem, including its platform file and the values of its materials.
+    """SHA-256 of a problem, including the files it names and the values of its materials.
 
     ``materials`` are those of the radome, if they have been read already.
     """
@@ -874,6 +962,8 @@ def problem_hash(problem: Problem, materials: Sequence[Material] | None = None) 
     digest = hashlib.sha256(text.encode())
     if problem.platform is not None and problem.platform.shape == "file" and problem.platform.path:
         digest.update(Path(problem.platform.path).read_bytes())
+    if problem.near_field is not None:
+        digest.update(Path(problem.near_field.path).read_bytes())
     for m in (
         _materials(problem) if materials is None else materials
     ):  # a file, or a library entry that a later version may change
@@ -892,6 +982,10 @@ DEFINITIONS = {
     "boresight_error_deg": "beam peak with the radome minus beam peak without it",
     "radome_effect": "with against without the radome; any platform is present in both",
     "platform_effect": "with against without the platform; any radome is present in both",
+    "null_shift_deg": "how far the radome moves the null of the monopulse difference beams within the "
+    "phi plane, positive toward larger theta; apertures only",
+    "null_shift_across_deg": "the same across that plane, positive toward larger phi",
+    "null_shift_error_deg": "expected error of both null shifts",
 }
 
 
@@ -919,6 +1013,8 @@ def _release_lu(result: ArrayBehaviour | None) -> None:
 def _solve(work: Plan, frequency: float) -> _Solved:
     assert work.choice is not None
     p, g = work.problem, work.geometry
+    if p.array is None:
+        return _Solved(*planner_fixed.solve(p, g.near_fields, g.radome, frequency), None)
     assert g.array is not None
     wall, body = work.choice.solvers.get("radome"), work.choice.solvers.get("platform")
     z0 = p.array.z0_ohm
@@ -968,7 +1064,8 @@ def _describe(work: Plan, solved: _Solved, caught: list[str]) -> dict[str, Any]:
     lossless = wall is None or all(x.loss_tangent == 0 for x in wall.stack.at(full.frequency))
     # full-wave balances to a fraction of a percent; PO and the wall model do not conserve exactly
     slack = 0.02
-    slack += 0.03 if isinstance(_inner(full), RadomeResult) else 0.0
+    coupled = isinstance(full, FixedAntenna) and full.wall is not None
+    slack += 0.03 if coupled or isinstance(_inner(full), RadomeResult) else 0.0
     slack += 0.08 if isinstance(full, InstalledResult) else 0.0
     if not np.all(np.isfinite(balance)):
         failed.append("power balance is non-finite (NaN or infinite accepted/radiated power)")
@@ -984,7 +1081,7 @@ def _describe(work: Plan, solved: _Solved, caught: list[str]) -> dict[str, Any]:
     details = full.diagnostics.details
     last_change = float(details.get("radome_last_change", 0.0))
     if not math.isfinite(last_change) or last_change > 1e-2:
-        failed.append("the array-radome iteration did not converge")
+        failed.append("the radome iteration did not converge")
     # exact reciprocity is not built in; valid cases stayed below 0.01
     asym = float(details.get("radome_s_asymmetry", 0.0))
     if not math.isfinite(asym) or asym > 0.03:
@@ -1022,6 +1119,16 @@ def _describe(work: Plan, solved: _Solved, caught: list[str]) -> dict[str, Any]:
         for ph in p.scan.phi_deg:
             item = compare(solved.without_radome, full, p.scan.theta_deg, ph).to_dict()
             item["boresight_error_reliable"] = reliable
+            bare = solved.without_radome
+            if (
+                isinstance(bare, FixedAntenna)
+                and isinstance(full, FixedAntenna)
+                and "difference_x" in bare.combine
+            ):
+                assert p.radome is not None
+                shape = p.radome.shape
+                for beam in item["scan"]:
+                    beam |= planner_fixed.null_shifts(shape, bare, full, beam["theta_deg"], ph)
             if radome_method.pointing:
                 item["pointing_note"] = radome_method.pointing
             radome_effect.append(item)
@@ -1082,12 +1189,13 @@ def write_results(folder: Path, outcome: Outcome) -> list[str]:
     (folder / "summary.json").unlink(missing_ok=True)
     clear_view(folder)
     files = []
-    order = np.argsort(p.frequencies_hz)
-    s = np.stack([results[i].s for i in order])
-    f = np.array(p.frequencies_hz)[order]
-    files.append(
-        write_touchstone(folder / "array", f, s, p.array.z0_ohm, "EdgeCEM array S-parameters")
-    )
+    if p.array is not None:  # a given field has no feed, so it has no S-parameters
+        order = np.argsort(p.frequencies_hz)
+        s = np.stack([results[i].s for i in order])
+        f = np.array(p.frequencies_hz)[order]
+        files.append(
+            write_touchstone(folder / "array", f, s, p.array.z0_ohm, "EdgeCEM array S-parameters")
+        )
     short_names = [f"farfield_{r.frequency / 1e9:.6g}GHz.csv" for r in results]
     fmt = "{:.12g}" if len(set(short_names)) < len(short_names) else "{:.6g}"
     for result in results:

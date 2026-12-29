@@ -102,10 +102,22 @@ def _make_plan(name: str) -> Any:
     return work
 
 
-def _example(_: argparse.Namespace) -> tuple[int, dict[str, Any]]:
-    from edgecem.tools import EXAMPLE
+def _example(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    from edgecem.tools import EXAMPLES
 
-    return OK, EXAMPLE
+    return OK, EXAMPLES[args.antenna]
+
+
+def _near_field(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    from edgecem.tools import near_field
+
+    try:
+        reply = near_field(args.source, args.out, args.replace)
+    except (ValueError, OSError) as error:
+        raise _InputError(str(error)) from error
+    for text in reply.get("warnings", ()):
+        _say(f"warning: {text}")
+    return (OK if reply["status"] == "ok" else SUSPECT), reply
 
 
 def _capabilities(_: argparse.Namespace) -> tuple[int, dict[str, Any]]:
@@ -255,7 +267,13 @@ def _parser() -> argparse.ArgumentParser:
         return sub
 
     source = "problem file in JSON, or - for standard input; file names in it are relative to here"
-    command("example", _example, "print a complete problem to start from")
+    sub = command("example", _example, "print a complete problem to start from")
+    sub.add_argument(
+        "--antenna",
+        default="array",
+        choices=("array", "aperture"),
+        help="a phased array, or a dish on a gimbal under a nose cone",
+    )
     command("capabilities", _capabilities, "list solvers with their measured errors, and limits")
     sub = command("plan", _plan, "choose solvers and estimate cost, without solving")
     sub.add_argument("problem", help=source)
@@ -291,6 +309,14 @@ def _parser() -> argparse.ArgumentParser:
         "either way; a limit on eps_r or loss tangent that is left out is the uncertainty stated by the "
         "layer's material",
     )
+    sub = command(
+        "nearfield", _near_field, "check an antenna's near field, and convert it for a problem"
+    )
+    sub.add_argument("source", type=Path, help=".csv file, or .and file exported by HFSS")
+    sub.add_argument(
+        "--out", type=Path, help="write it here as the .csv that near_field.path takes"
+    )
+    sub.add_argument("--replace", action="store_true", help="let --out replace a file")
     sub = command("render", _render, "draw a run folder as a PNG that carries its label")
     sub.add_argument("folder", type=Path, help="folder written by 'edgecem run'")
     sub.add_argument(

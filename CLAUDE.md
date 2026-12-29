@@ -29,6 +29,8 @@ uv run python scripts/build_gallery.py       # Explore radomes, after a change t
 - A solver used outside the range it was checked in must warn, and the planner must refuse it.
 - Every picture and view of a run carries its status, expected error and "approximate" label. Near
   fields are NaN where there is none to trust; never fill or interpolate them.
+- `cover` (arrays) and `cover_fixed` (dishes, imported near fields) use different wall models. A change to
+  one must leave the other's results alone unless that is the point of it.
 - Reciprocity and power balance of the MoM hold by construction. Do not present them as accuracy.
 - `gmsh` and `necpp` are GPL: optional extra and test tool only, never core dependencies.
 - Warnings are errors in tests. Refine the mesh or catch the specific warning.

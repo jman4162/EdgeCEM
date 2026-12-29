@@ -80,6 +80,14 @@ def test_unreadable_file_gives_a_clear_error(tmp_path):
         load_mesh(tmp_path / "broken.step", 0.1)
 
 
+def test_files_in_the_working_folder_are_not_imported(files, monkeypatch):
+    """Planning reads CAD files in a server, whose folder others may be able to write to."""
+    for name in ("gmsh.py", "json.py"):
+        (files / name).write_text("raise SystemExit('planted')")
+    monkeypatch.chdir(files)
+    assert load_mesh(files / "part.stl", 0.1, "mm").is_closed
+
+
 def test_import_leaves_a_callers_gmsh_session_alone(files):
     gmsh.initialize(interruptible=False)
     try:

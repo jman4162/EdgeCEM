@@ -17,14 +17,18 @@ from numpy.typing import NDArray
 
 from edgecem.array import ArrayBehaviour, ArrayResult
 from edgecem.constants import wavelength, wavenumber
+from edgecem.fixed import FixedAntenna
 from edgecem.installed import InstalledResult
 from edgecem.mesh import Mesh, encloses, within
 from edgecem.radome import Radome, RadomeResult
-from edgecem.results import ComplexArray, FloatArray
+from edgecem.results import ComplexArray, FloatArray, directions
 
 # Wavelengths. Beyond this, refining a radome's mesh changes the field by under 1%; at 0.05 it
 # changed by about 30%. docs/validation.md has the numbers for antennas and platforms.
 FIELD_MARGIN = 0.15
+# Distances between the sources of a given antenna field. Closer than this, the field of an
+# aperture or of imported samples was off by more than 2% of its peak; at 1 it was 3 to 13%.
+GRAIN_MARGIN = 1.5
 _COARSEST = 1 / 6  # wavelengths between samples; coarser ones show waves that are not there
 _MAX_POINTS = 241  # along each side when the spacing is chosen here
 _LIMIT = 2_000_000  # points in one slice
@@ -106,7 +110,8 @@ class FieldPlane:
     Elements at the same distance along the plane and the same height always get the same phase
     there, so one field per distinct ``offsets`` row is enough: a square array needs one per row
     of elements. ``basis`` has shape (n_offsets, n_b, n_a, 3), the field with those elements
-    driven by unit incident waves. The rest is as in :class:`FieldSlice`.
+    driven by unit incident waves. The rest is as in :class:`FieldSlice`. An antenna that a gimbal
+    turns has the one beam ``only_deg``, its theta and phi.
     """
 
     frequency: float
@@ -121,6 +126,7 @@ class FieldPlane:
     basis: ComplexArray
     valid: NDArray[np.bool_]
     margin: float
+    only_deg: tuple[float, float] | None = None
 
     @property
     def spacing(self) -> float:
@@ -136,6 +142,14 @@ class FieldPlane:
         """The field with the beam steered to ``theta_deg``. H is not kept and is NaN."""
         t = math.radians(theta_deg)
         path = self.offsets @ np.array([math.sin(t), math.cos(t)])
+        if self.only_deg is not None:
+            there = directions(*np.radians(self.only_deg))
+            if np.linalg.norm(directions(t, math.radians(self.phi_deg)) - there) > 1e-6:
+                raise ValueError(
+                    f"this antenna turns to theta and phi of ({self.only_deg[0]:g}, "
+                    f"{self.only_deg[1]:g}) degrees, not to ({theta_deg:g}, {self.phi_deg:g})"
+                )
+            path = 0 * path  # its phase is the one it was solved with
         weights = np.exp(-1j * wavenumber(self.frequency) * path) / math.sqrt(self.n_ports)
         e = np.tensordot(weights, self.basis, 1)[None]
         return FieldSlice(
@@ -181,7 +195,8 @@ def field_plane(
     Parameters
     ----------
     result : ArrayBehaviour
-        A solved array, with or without a radome and a platform.
+        A solved array, with or without a radome and a platform, or a
+        :class:`~edgecem.fixed.FixedAntenna` at a single gimbal position (see its ``one_beam``).
     phi_deg : float
         Azimuth of the plane's horizontal axis, and of the beams.
     limit : int
@@ -189,6 +204,14 @@ def field_plane(
     **options
         ``radome``, ``platform``, ``extent`` and ``spacing`` as for :func:`field_slice`.
     """
+    only = None
+    if isinstance(result, FixedAntenna):
+        if len(result.beams) > 1 or result.own.n_cases > 1:
+            raise ValueError(
+                "every beam of an antenna on a gimbal has a field of its own; ask for the plane of "
+                "one_beam(theta, phi), or use field_slice"
+            )
+        only = (math.degrees(result.beams[0].theta), math.degrees(result.beams[0].phi))
     grid = _Grid.build(result, phi_deg, **options)
     offsets, group = element_offsets(result.array.positions, phi_deg, limit)
     weights = np.zeros((len(group), len(offsets)))
@@ -207,6 +230,7 @@ def field_plane(
         e,
         grid.valid,
         grid.margin,
+        only,
     )
 
 
@@ -299,8 +323,8 @@ class _Grid:
         points = cls._points(u, v, a, b)
         hidden = np.zeros(len(points), dtype=bool)
         margin = FIELD_MARGIN * lam
-        for mesh, half_wall in shapes.surfaces:
-            reach = max(FIELD_MARGIN * lam, _typical_edge(mesh), half_wall)
+        for mesh, blurred in shapes.surfaces:
+            reach = max(FIELD_MARGIN * lam, blurred)
             margin = max(margin, reach)
             hidden |= within(mesh, points, reach)
         for body in shapes.solids:
@@ -331,7 +355,7 @@ class _Grid:
 
 @dataclass(frozen=True)
 class _Surroundings:
-    """Surfaces with the half thickness of the wall they stand for, and solid bodies."""
+    """Surfaces with the distance up to which their own field is wrong, and solid bodies."""
 
     surfaces: list[tuple[Mesh, float]]
     solids: list[Mesh]
@@ -350,19 +374,22 @@ def _surroundings(
     if isinstance(inner, RadomeResult):
         radome = inner.radome
         inner = inner.bare
+    if isinstance(inner, FixedAntenna) and inner.radome is not None:
+        radome = inner.radome
     metal = inner.array.mesh
     if isinstance(inner, ArrayResult) and inner.system.sheet is not None:
         # sheets such as a thin radome wall carry current but do not enclose metal
         solids += metal.closed_parts(np.asarray(inner.system.sheet) == 0)
     else:
         solids += metal.closed_parts()
-    surfaces.append((metal, 0.0))
+    grain = GRAIN_MARGIN * inner.grain if isinstance(inner, FixedAntenna) else _typical_edge(metal)
+    surfaces.append((metal, grain))
     framed = [metal]
     if radome is not None:
-        surfaces.append((radome.mesh, radome.stack.thickness / 2))
+        surfaces.append((radome.mesh, max(_typical_edge(radome.mesh), radome.stack.thickness / 2)))
         framed.append(radome.mesh)
     if platform is not None:
-        surfaces.append((platform, 0.0))
+        surfaces.append((platform, _typical_edge(platform)))
         solids += platform.closed_parts()
     return _Surroundings(surfaces, solids, framed)
 

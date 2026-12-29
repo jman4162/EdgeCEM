@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  antennaOf,
   metres,
   parse,
   parseList,
@@ -8,16 +9,17 @@ import {
   replatform,
   reshape,
   show,
+  swap,
   tidy,
   write,
 } from '../src/app/design';
 import { freeName } from '../src/app/state';
 import { wavelength } from '../src/physics/steer';
 
-const base: Problem = {
+const base = {
   frequencies_hz: [9e9, 10e9],
   array: { element: { type: 'dipole' }, nx: 4, ny: 2, dx_m: 0.015, dy_m: 0.015 },
-};
+} satisfies Problem;
 const lam = wavelength(10e9);
 
 describe('what people type', () => {
@@ -104,6 +106,69 @@ describe('changing the shape', () => {
         expect(x.thickness_m * 1e5).toBeCloseTo(Math.round(x.thickness_m * 1e5), 6);
       }
     }
+  });
+});
+
+describe('changing the antenna', () => {
+  const covered = { ...reshape(base, 'ogive'), scan: { theta_deg: [0, -40], phi_deg: [0] } };
+  it('leaves one antenna, keeps the wall, and drops a platform it cannot have', () => {
+    const mounted = replatform(covered, 'plate');
+    for (const kind of ['array', 'aperture', 'near_field'] as const) {
+      const next = swap(mounted, kind);
+      expect(antennaOf(next)).toBe(kind);
+      expect([next.array, next.aperture, next.near_field].filter(Boolean)).toHaveLength(1);
+      expect(next.radome!.layers).toEqual(covered.radome!.layers);
+      expect(next.radome!.shape).toBe('ogive');
+      expect(!!next.platform).toBe(kind === 'array');
+    }
+    expect(swap({ ...base, radome: null }, 'aperture').radome).toBeNull();
+  });
+  it('makes a nose cone that clears the dish wherever it turns', () => {
+    const { aperture, radome } = swap(covered, 'aperture');
+    const [r, h] = [radome!.radius_m!, radome!.length_m!];
+    const bend = (r ** 2 + h ** 2) / (2 * r);
+    const reach = aperture!.size_x_m / 2;
+    for (let t = -40; t <= 40; t += 5) {
+      for (const side of [-1, 1]) {
+        const a = (t * Math.PI) / 180;
+        const [x, z] = [side * reach * Math.cos(a), -side * reach * Math.sin(a)];
+        expect(z).toBeGreaterThanOrEqual(radome!.offset_z_m! - 1e-4);
+        const gap = bend - Math.hypot(Math.abs(x) + bend - r, z - radome!.offset_z_m!);
+        expect(gap).toBeGreaterThan(0.6 * lam);
+      }
+    }
+  });
+  it('puts a flat radome beyond a long arm, and wide enough for every beam', () => {
+    for (const [arm, scan] of [
+      [0.6, [0]],
+      [1.5, [0, 40]],
+      [0, [-30, 45]],
+      [2, [30]],
+    ] as const) {
+      const dish = { shape: 'circular' as const, size_x_m: 3 * lam, arm_m: arm * lam };
+      const design = {
+        frequencies_hz: [10e9],
+        aperture: dish,
+        scan: { theta_deg: [...scan], phi_deg: [0] },
+      };
+      const { height_m, size_x_m } = reshape(design, 'flat').radome!;
+      for (const t of scan) {
+        const [sin, cos] = [Math.sin((t * Math.PI) / 180), Math.cos((t * Math.PI) / 180)];
+        for (const rim of [-1.5 * lam, 1.5 * lam]) {
+          const [x, z] = [arm * lam * sin + rim * cos, arm * lam * cos - rim * sin];
+          expect(height_m! - z, `arm ${arm}, theta ${t}`).toBeGreaterThan(0.9 * lam);
+          const meets = x + ((height_m! - z) * sin) / cos;
+          expect(Math.abs(meets), `arm ${arm}, theta ${t}`).toBeLessThan(size_x_m! / 2);
+        }
+      }
+    }
+  });
+  it('makes no radome narrower than the planner accepts', () => {
+    const small = { shape: 'circular' as const, size_x_m: 2 * lam };
+    const design = { frequencies_hz: [9e9, 10e9], aperture: small };
+    const long = wavelength(9e9);
+    expect(reshape(design, 'dome').radome!.radius_m! / long).toBeGreaterThanOrEqual(2.2);
+    expect(reshape(design, 'ogive').radome!.radius_m! / long).toBeGreaterThanOrEqual(1.8);
   });
 });
 

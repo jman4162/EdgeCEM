@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: If you use EdgeCEM in published work, please cite it as below, with the version you used.
+title: EdgeCEM
+abstract: >-
+  Method of moments, physical optics and a coupled radome model for finite antenna arrays, reconfigurable
+  surfaces, radomes and installed antennas, with a planner that states the error to expect and refuses
+  problems outside the range that was checked.
+type: software
+authors:
+  - family-names: Hodge
+    given-names: John
+version: 0.1.0
+date-released: 2026-12-13
+license: MIT
+repository-code: https://github.com/jman4162/EdgeCEM
+url: https://pypi.org/project/edgecem/
+keywords:
+  - radome
+  - method of moments
+  - phased array
+  - computational electromagnetics
+  - reconfigurable intelligent surface

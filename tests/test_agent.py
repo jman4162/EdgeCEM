@@ -18,6 +18,7 @@ from mcp.client.stdio import get_default_environment, stdio_client
 
 from edgecem.jobs import solver_slot
 from edgecem.mcp import EXAMPLE, create_server
+from near_field_file import write_dish
 
 SMALL = {
     "frequencies_hz": [10e9],
@@ -63,6 +64,7 @@ def test_a_client_plans_and_runs_over_stdio(tmp_path):
         "edgecem_plan",
         "edgecem_run",
         "edgecem_wall_response",
+        "edgecem_near_field",
         "edgecem_start_run",
         "edgecem_run_status",
         "edgecem_cancel_run",
@@ -254,3 +256,32 @@ def test_a_picture_is_never_taken_from_the_run_before_the_one_asked_for(server, 
             assert "earlier problem" in call(server, show, run_id="run")["error"]
         assert call(server, "edgecem_run", problem=SMALL)["status"] == "ok"
         assert "file" in call(server, "edgecem_render", run_id="run")
+
+
+def test_a_near_field_is_read_and_written_inside_the_workspace_only(tmp_path):
+    space, outside = tmp_path / "space", tmp_path / "outside"
+    space.mkdir()
+    outside.mkdir()
+    server = create_server(space)
+    write_dish(space / "dish.csv")
+    write_dish(outside / "dish.csv")
+    (space / "link.csv").symlink_to(outside / "dish.csv")
+    for path in ("../outside/dish.csv", str(outside / "dish.csv"), "link.csv"):
+        ask = {"frequencies_hz": [10e9], "near_field": {"path": path}}
+        assert "outside the workspace" in call(server, "edgecem_plan", problem=ask)["error"]
+        assert "outside the workspace" in call(server, "edgecem_near_field", source=path)["error"]
+    for path in ("../outside/new.csv", str(outside / "new.csv"), "link.csv"):
+        reply = call(server, "edgecem_near_field", source="dish.csv", out=path)
+        assert reply["status"] == "failed", path
+    assert [p.name for p in outside.iterdir()] == ["dish.csv"]
+
+    reply = call(server, "edgecem_near_field", source="dish.csv", out="copy.csv")
+    assert (reply["status"], reply["file"]) == ("ok", "copy.csv")
+    ask = {"frequencies_hz": [10e9], "near_field": {"path": "copy.csv"}}
+    assert call(server, "edgecem_plan", problem=ask)["feasible"]
+
+
+def test_an_agent_is_told_how_to_ask_for_a_dish(server):
+    facts = call(server, "edgecem_capabilities")
+    assert facts["antennas"].keys() == {"array", "aperture", "near_field"}
+    assert call(server, "edgecem_plan", problem=facts["example_aperture_problem"])["feasible"]

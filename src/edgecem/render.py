@@ -13,10 +13,11 @@ from typing import Any
 
 import numpy as np
 
+from edgecem.array import steering_weights
 from edgecem.bundle import load_view, plane_beam
 from edgecem.constants import ETA0, wavelength
 from edgecem.fields import FieldSlice
-from edgecem.results import FloatArray, db10, directions
+from edgecem.results import ComplexArray, FloatArray, db10, directions
 
 VIEWS = ("wave", "magnitude", "pattern", "wall")
 QUANTITIES = ("incidence", "loss", "phase")
@@ -87,8 +88,9 @@ def draw(
     view : {"wave", "magnitude", "pattern", "wall"}
         The wave at one instant, its strength, a cut of the gain, or the radome wall.
     theta_deg, phi_deg : float, optional
-        The beam, by default the first one scanned. Any theta will do in a scanned phi plane,
-        because the elements are added up; only ``"wall"`` needs a beam that was scanned.
+        The beam, by default the first one scanned. Any theta will do for an array in a scanned
+        phi plane, because its elements are added up. ``"wall"``, and an antenna on a gimbal, need
+        a beam that was scanned.
     frequency_hz : float, optional
         By default the first frequency of the run.
     quantity : {"incidence", "loss", "phase"}
@@ -118,13 +120,14 @@ def _draw(
     size = (8, 6) if view == "wall" else (10, 6)
     figure = Figure(figsize=size, layout="constrained", facecolor="white")
     if view == "pattern":
-        beam = _draw_pattern(figure, at, theta_deg, phi_deg, data["scan"]["theta_deg"][0])
+        beam = _draw_pattern(figure, data, at, theta_deg, phi_deg)
     elif view == "wall":
         beam = _draw_wall(figure, data, at, theta_deg, phi_deg, quantity)
     else:
         beam = _draw_plane(figure, data, at, theta_deg, phi_deg, view)
     label, good = _label(data, beam[0])
-    title = f"{at['frequency_hz'] / 1e9:g} GHz, steered to theta {beam[0]:g}, phi {beam[1]:g} deg"
+    aimed = "turned" if "beams" in data else "steered"
+    title = f"{at['frequency_hz'] / 1e9:g} GHz, {aimed} to theta {beam[0]:g}, phi {beam[1]:g} deg"
     label = textwrap.fill(label, 12 * size[0], break_long_words=False, break_on_hyphens=False)
     figure.suptitle(title, x=0.01, ha="left", color=_INK, fontsize=12, fontweight="bold")
     figure.supxlabel(
@@ -205,6 +208,9 @@ def _draw_plane(
     if not at["planes"]:
         raise ValueError("this run has no near fields; run it again with --fields")
     planes = _saved_planes(at["planes"], phi)
+    if "beams" in data:
+        planes = _pick(planes, theta, phi)
+        theta = float(planes[0]["theta_deg"])
     theta = _within(data["scan"]["theta_deg"][0] if theta is None else theta)
     slices = [(p["case"], plane_beam(p, at["frequency_hz"], theta)) for p in planes]
     plain = slices[-1][1]  # without the radome if there is one: it sets the scale for both
@@ -214,12 +220,12 @@ def _draw_plane(
     if view == "wave":
         top = float(np.percentile(size, 97))
         low, cmap = -top, _colormap(_POLES)
-        words = f"electric field at one instant, {pole} (V/m, 0.5 W incident)"
+        words = f"electric field at one instant, {pole} (V/m, 0.5 W {_power(data)})"
         values = lambda s: np.real(s.wave(0, pole))
     else:
         top = float(20 * np.log10(np.percentile(size, 99.5)))
         low, cmap = top - 40, _colormap(_RAMP)
-        words = "electric field strength (dB relative to 1 V/m, 0.5 W incident)"
+        words = f"electric field strength (dB relative to 1 V/m, 0.5 W {_power(data)})"
         values = lambda s: 20 * np.log10(np.maximum(s.magnitude(0), 1e-30))
     scale, unit = (1e3, "mm") if np.ptp(plain.a) < 2 else (1.0, "m")
     panels = figure.subplots(1, len(slices), sharey=True, squeeze=False)[0]
@@ -241,6 +247,9 @@ def _draw_plane(
             interpolation="nearest",
         )
         for name, mesh in data["meshes"].items():
+            if name == "array" and "beams" in data:
+                shown = mesh["tags"] == _port(data, theta, plain.phi_deg)
+                mesh = {**mesh, "triangles": mesh["triangles"][shown]}
             if name != "radome" or case == "covered":
                 _outline(axes, mesh, s, scale)
         radome = "radome" in data["meshes"]
@@ -315,19 +324,29 @@ def _scale_bar(axes: Any, length: float) -> None:
     axes.text(x, y + 0.015 * (top - bottom), "1 wavelength", color=_INK, fontsize=8)
 
 
+def _power(data: dict[str, Any]) -> str:
+    return "radiated without a radome" if "beams" in data else "incident"
+
+
+def _port(data: dict[str, Any], theta: float, phi: float) -> int:
+    """The port of a beam of an antenna on a gimbal."""
+    return int(_pick(data["beams"], theta, phi)[0]["port"])
+
+
 def _draw_pattern(
-    figure: Any, at: dict[str, Any], theta: float | None, phi: float | None, first: float
+    figure: Any, data: dict[str, Any], at: dict[str, Any], theta: float | None, phi: float | None
 ) -> tuple[float, float]:
-    theta = _within(first if theta is None else theta)
+    theta = _within(data["scan"]["theta_deg"][0] if theta is None else theta)
     cuts = {case: _saved_planes(p["cuts"], phi)[0] for case, p in at["patterns"].items()}
     phi = float(next(iter(cuts.values()))["phi_deg"])
     axes = figure.subplots()
     peak = -np.inf
     for case, cut in cuts.items():
         pattern = at["patterns"][case]
-        gain = cut_gain(cut, pattern["positions"], at["frequency_hz"], theta)
+        weights = beam_weights(data, pattern["positions"], at["frequency_hz"], theta, phi)
+        gain = cut_gain(cut, weights)
         peak = max(peak, float(gain.max()))
-        name = _NAMES[case] if len(cuts) > 1 else "array"
+        name = _NAMES[case] if len(cuts) > 1 else "antenna"
         # dashed and on top, so that both curves can be seen where they agree
         dash = "--" if case == "bare" and len(cuts) > 1 else "-"
         axes.plot(cut["theta_deg"], gain, dash, color=_SERIES[case], linewidth=2, label=name)
@@ -354,14 +373,23 @@ def _draw_pattern(
     return theta, phi
 
 
-def cut_gain(
-    cut: dict[str, Any], positions: FloatArray, frequency: float, theta_deg: float
-) -> FloatArray:
-    """Realized gain in dBi along a saved cut, for the array steered to ``theta_deg`` in it."""
-    from edgecem.array import steering_weights
+def beam_weights(
+    data: dict[str, Any], positions: FloatArray, frequency: float, theta_deg: float, phi_deg: float
+) -> ComplexArray:
+    """What drives each port for one beam of a loaded run.
 
-    a = steering_weights(positions, frequency, np.radians(theta_deg), np.radians(cut["phi_deg"]))
-    power = np.abs(a @ cut["f_theta"]) ** 2 + np.abs(a @ cut["f_phi"]) ** 2
+    An array can be steered anywhere. An antenna on a gimbal has only the beams it was solved for.
+    """
+    if "beams" in data:
+        out: ComplexArray = np.zeros(len(positions), dtype=complex)
+        out[_port(data, theta_deg, phi_deg)] = 1
+        return out
+    return steering_weights(positions, frequency, np.radians(theta_deg), np.radians(phi_deg))
+
+
+def cut_gain(cut: dict[str, Any], weights: ComplexArray) -> FloatArray:
+    """Realized gain in dBi along a saved cut for a beam from :func:`beam_weights`."""
+    power = np.abs(weights @ cut["f_theta"]) ** 2 + np.abs(weights @ cut["f_phi"]) ** 2
     return db10(4 * np.pi * power / ETA0)  # half a watt arrives at the ports
 
 

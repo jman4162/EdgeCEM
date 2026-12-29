@@ -7,7 +7,7 @@ import { balloon, RANGE_DB } from '../scene/pattern';
 import { useStage } from '../scene/useStage';
 import { Plot } from '../ui/Plot';
 import { degrees } from '../ui/format';
-import { BeamSlider, caseName, COLOURS, RunChoices, useSelection } from './shared';
+import { BeamControl, caseName, COLOURS, RunChoices, useSelection } from './shared';
 
 export function PatternView({ view }: { view: View }) {
   const { c, at, phi, cases } = useSelection(view);
@@ -20,12 +20,12 @@ export function PatternView({ view }: { view: View }) {
     for (const name of cases) {
       const pattern = at.patterns[name];
       if (!pattern) continue;
-      const gain = patternGain(pattern, at.frequency_hz, c.theta, phi);
+      const gain = patternGain(pattern, at.frequency_hz, c.theta, phi, view.beams);
       for (const g of gain) peak = Math.max(peak, g);
       gains.set(name, gain);
     }
     return { gains, peak };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- cases follow from at
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cases and beams follow from at
   }, [at, phi, c.theta]);
 
   useEffect(() => {
@@ -57,12 +57,12 @@ export function PatternView({ view }: { view: View }) {
           {
             name: caseName(name, cases),
             colour: COLOURS[name],
-            y: cutGain(pattern, line, at.frequency_hz, c.theta),
+            y: cutGain(pattern, line, at.frequency_hz, c.theta, view.beams),
             dashed: name === 'bare' && cases.length > 1,
           },
         ];
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- cases follow from at
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cases and beams follow from at
     [at, phi, c.theta],
   );
   const angles = at.patterns[cases[0] ?? 'bare']?.cuts[0]?.theta_deg.data ?? [];
@@ -97,11 +97,14 @@ export function PatternView({ view }: { view: View }) {
         />
       </div>
       <div className="side">
-        <BeamSlider view={view} />
+        <BeamControl view={view} />
         <RunChoices view={view} />
         <p className="note">
           In the 3D shape, distance and colour both show gain, from the peak at the outside to{' '}
-          {RANGE_DB} dB below it at the centre. Select a direction in the plot to steer there.
+          {RANGE_DB} dB below it at the centre.{' '}
+          {view.beams
+            ? 'Select a direction in the plot to turn the antenna to the nearest position solved.'
+            : 'Select a direction in the plot to steer there.'}
         </p>
       </div>
     </div>

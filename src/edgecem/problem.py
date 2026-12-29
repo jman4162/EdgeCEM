@@ -1,8 +1,8 @@
-"""Plain-data description of an installed phased-array problem.
+"""Plain-data description of an antenna problem.
 
 Everything here maps to and from JSON, so a problem can be written by hand, stored with its
-results, or produced by an agent. All lengths are metres and angles degrees. The array lies
-at the origin and faces +z.
+results, or produced by an agent. All lengths are metres and angles degrees. The antenna is an
+array, an aperture or a measured or computed near field. It lies at the origin and faces +z.
 """
 
 from __future__ import annotations
@@ -69,6 +69,48 @@ class ArraySpec:
     ground: bool = _about("vivaldi: connect the elements to a finite back plate.", default=True)
     ground_margin_m: float | None = _about(
         "Ground overhang beyond the outer cells. Default 0.25 wavelengths.", default=None
+    )
+
+
+@dataclass(frozen=True)
+class ApertureSpec:
+    """A radiating aperture on a gimbal, such as a dish or a slotted plate.
+
+    Its field is given: one polarization, constant phase, and strongest in the middle. What the
+    antenna's own hardware does to waves that a radome sends back is left out.
+    """
+
+    __pydantic_config__: ClassVar[dict[str, str]] = _STRICT
+    shape: Literal["circular", "rectangular"]
+    size_x_m: float = _about("circular: diameter. rectangular: side along x.")
+    size_y_m: float | None = _about("rectangular: side along y.", default=None)
+    edge_taper_db: float = _about(
+        "How far the field at the edge lies below that at the centre, 0 to 60 dB. A dish fed by a "
+        "horn has about 10.",
+        default=10.0,
+    )
+    polarization_deg: float = _about(
+        "Direction of the electric field, from the x axis toward the y axis.", default=0.0
+    )
+    arm_m: float = _about(
+        "Distance from the centre of the gimbal, which is the origin, forward to the aperture.",
+        default=0.0,
+    )
+
+
+@dataclass(frozen=True)
+class NearFieldSpec:
+    """An antenna known by its electric and magnetic field on a closed surface around it."""
+
+    __pydantic_config__: ClassVar[dict[str, str]] = _STRICT
+    path: str = _about(
+        "A .csv file in the format of edgecem.interop.nearfield, with one block of rows for each "
+        "frequency of the problem. The antenna in it faces +z."
+    )
+    arm_m: float = _about(
+        "Distance from the centre of the gimbal, which is the origin, forward to the origin of the "
+        "file's coordinates.",
+        default=0.0,
     )
 
 
@@ -140,18 +182,23 @@ class ScanSpec:
 
     __pydantic_config__: ClassVar[dict[str, str]] = _STRICT
     theta_deg: tuple[float, ...] = _about(
-        "Angles from the array normal; 90 is endfire.", default=(0.0, 30.0, 60.0)
+        "Angles from the +z axis; 90 is endfire. An array is steered there by phase. An aperture or "
+        "near field is turned there by its gimbal.",
+        default=(0.0, 30.0, 60.0),
     )
     phi_deg: tuple[float, ...] = _about("Scan planes; 0 is the E-plane.", default=(0.0, 90.0))
 
 
 @dataclass(frozen=True)
 class Problem:
-    """An array, what surrounds it, and how good the answer has to be."""
+    """An antenna, what surrounds it, and how good the answer has to be.
+
+    Give exactly one of ``array``, ``aperture`` and ``near_field``.
+    """
 
     __pydantic_config__: ClassVar[dict[str, str]] = _STRICT
     frequencies_hz: tuple[float, ...]
-    array: ArraySpec
+    array: ArraySpec | None = None
     radome: RadomeSpec | None = None
     platform: PlatformSpec | None = None
     scan: ScanSpec = field(default_factory=ScanSpec)
@@ -162,10 +209,18 @@ class Problem:
     )
     memory_limit_gb: float | None = _about("Default: half of the installed memory.", default=None)
     time_limit_min: float = _about("Limit on the estimated run time.", default=30.0)
+    aperture: ApertureSpec | None = field(
+        default=None, metadata={"description": "Instead of an array."}
+    )
+    near_field: NearFieldSpec | None = field(
+        default=None, metadata={"description": "Instead of an array."}
+    )
 
     def __post_init__(self) -> None:
         """Reject values that cannot describe a physical problem."""
-        a, e = self.array, self.array.element
+        given = [x for x in (self.array, self.aperture, self.near_field) if x is not None]
+        if len(given) != 1:
+            raise ValueError("a problem needs exactly one of array, aperture and near_field")
         checks = [
             (bool(self.frequencies_hz), "frequencies_hz is empty"),
             (
@@ -176,21 +231,6 @@ class Problem:
                 len(set(self.frequencies_hz)) == len(self.frequencies_hz),
                 "frequencies_hz must not contain duplicate frequencies",
             ),
-            (a.nx >= 1 and a.ny >= 1, "array.nx and array.ny must be at least 1"),
-            (_pos(a.dx_m) and _pos(a.dy_m), "array.dx_m and array.dy_m must be positive"),
-            (_pos(a.z0_ohm), "array.z0_ohm must be positive"),
-            (
-                a.ground_spacing_m is None or _pos(a.ground_spacing_m),
-                "array.ground_spacing_m must be positive",
-            ),
-            (
-                a.ground_margin_m is None or _nonneg(a.ground_margin_m),
-                "array.ground_margin_m must be non-negative",
-            ),
-            (e.length_m is None or _pos(e.length_m), "array.element.length_m must be positive"),
-            (e.width_m is None or _pos(e.width_m), "array.element.width_m must be positive"),
-            (e.mouth_m is None or _pos(e.mouth_m), "array.element.mouth_m must be positive"),
-            (e.slot_m is None or _pos(e.slot_m), "array.element.slot_m must be positive"),
             (_pos(self.accuracy_db), "accuracy_db must be positive"),
             (
                 self.memory_limit_gb is None or _pos(self.memory_limit_gb),
@@ -203,6 +243,7 @@ class Problem:
                 "scan.theta_deg must be within 90",
             ),
             (all(math.isfinite(p) for p in self.scan.phi_deg), "scan.phi_deg must be finite"),
+            *_antenna_checks(self),
         ]
         for ok, message in checks:
             if not ok:
@@ -297,6 +338,49 @@ class Problem:
         """JSON-compatible form that :meth:`from_dict` reads back."""
         out: dict[str, Any] = _plain(dataclasses.asdict(self))
         return out
+
+
+def _antenna_checks(p: Problem) -> list[tuple[bool, str]]:
+    """Conditions on the antenna, each with what to say when it does not hold."""
+    if p.near_field is not None:
+        return [
+            (bool(p.near_field.path.strip()), "near_field.path must not be empty"),
+            (math.isfinite(p.near_field.arm_m), "near_field.arm_m must be finite"),
+        ]
+    if p.aperture is not None:
+        d = p.aperture
+        round_one = d.shape == "circular"
+        return [
+            (_pos(d.size_x_m), "aperture.size_x_m must be positive"),
+            (
+                d.size_y_m is None if round_one else d.size_y_m is not None and _pos(d.size_y_m),
+                "a circular aperture has only size_x_m, its diameter"
+                if round_one
+                else "a rectangular aperture needs a positive size_y_m",
+            ),
+            (0 <= d.edge_taper_db <= 60, "aperture.edge_taper_db must lie between 0 and 60"),
+            (math.isfinite(d.polarization_deg), "aperture.polarization_deg must be finite"),
+            (math.isfinite(d.arm_m), "aperture.arm_m must be finite"),
+        ]
+    assert p.array is not None
+    a, e = p.array, p.array.element
+    return [
+        (a.nx >= 1 and a.ny >= 1, "array.nx and array.ny must be at least 1"),
+        (_pos(a.dx_m) and _pos(a.dy_m), "array.dx_m and array.dy_m must be positive"),
+        (_pos(a.z0_ohm), "array.z0_ohm must be positive"),
+        (
+            a.ground_spacing_m is None or _pos(a.ground_spacing_m),
+            "array.ground_spacing_m must be positive",
+        ),
+        (
+            a.ground_margin_m is None or _nonneg(a.ground_margin_m),
+            "array.ground_margin_m must be non-negative",
+        ),
+        (e.length_m is None or _pos(e.length_m), "array.element.length_m must be positive"),
+        (e.width_m is None or _pos(e.width_m), "array.element.width_m must be positive"),
+        (e.mouth_m is None or _pos(e.mouth_m), "array.element.mouth_m must be positive"),
+        (e.slot_m is None or _pos(e.slot_m), "array.element.slot_m must be positive"),
+    ]
 
 
 def _pos(x: float) -> bool:

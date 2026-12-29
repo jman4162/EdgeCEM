@@ -23,6 +23,7 @@ from edgecem.planner import (
 from edgecem.primitives import box
 from edgecem.problem import Problem
 from edgecem.tools import EXAMPLE
+from near_field_file import write_dish
 
 L = 0.0299792458  # wavelength at 10 GHz
 F = 10e9
@@ -520,18 +521,27 @@ def test_dipoles_that_would_overlap_are_rejected():
     assert plan(ask).feasible
 
 
-def test_planning_while_another_thread_solves_does_not_stop_the_process():
+def test_planning_while_another_thread_solves_does_not_stop_the_process(tmp_path):
     """An agent may plan while a run is going; Numba aborts if both enter parallel code."""
-    script = """
+    file = str(write_dish(tmp_path / "dish.csv"))
+    script = f"""
 import threading
 from edgecem import planner
-from edgecem.tools import EXAMPLE
+from edgecem.interop import nearfield
+from edgecem.tools import EXAMPLE, EXAMPLE_APERTURE, near_field
+imported = {{"frequencies_hz": [10e9], "near_field": {{"path": {file!r}}}}}
+imported["radome"] = {{"shape": "dome", "radius_m": 0.08, "layers": [{{"thickness_m": 5e-4, "eps_r": 3}}]}}
+"""
+    script += """
 small = {**EXAMPLE, "array": {**EXAMPLE["array"], "nx": 3, "ny": 3}}
 small.pop("platform")
 solving = threading.Thread(target=lambda: [planner.run(small) for _ in range(2)])
 solving.start()
 while solving.is_alive():
-    planner.plan(EXAMPLE)
+    for problem in (EXAMPLE, EXAMPLE_APERTURE, imported):
+        planner.plan(problem)
+    nearfield._CHECKED.clear()
+    near_field(imported["near_field"]["path"])
 print("both done")
 """
     env = {**os.environ, "NUMBA_THREADING_LAYER": "workqueue"}

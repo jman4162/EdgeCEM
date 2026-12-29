@@ -21,7 +21,13 @@ from edgecem.problem import LayerSpec, Problem
 from edgecem.render import render
 from edgecem.report import write_report
 from edgecem.tolerance import Tolerance
-from edgecem.tools import EXAMPLE, brief, capabilities, wall_response  # noqa: F401 - as in 0.1
+from edgecem.tools import (  # noqa: F401 - EXAMPLE was here in 0.1
+    EXAMPLE,
+    brief,
+    capabilities,
+    near_field,
+    wall_response,
+)
 from edgecem.workspace import Runs, Workspace
 
 if TYPE_CHECKING:
@@ -55,7 +61,8 @@ def create_server(workspace: str | Path) -> FastMCP:
         "edgecem",
         instructions=(
             "Finite and installed phased arrays by method of moments, physical optics and a "
-            "coupled radome model. Call edgecem_capabilities first, then edgecem_plan to see "
+            "coupled radome model, and dishes or imported antennas on a gimbal behind a radome. "
+            "Call edgecem_capabilities first, then edgecem_plan to see "
             "how a problem would be split and what it costs, then edgecem_run. The planner "
             "refuses problems it cannot solve to the stated accuracy_db. Report expected_error_db "
             "and any failed_checks with the numbers; a status of 'suspect' means do not rely "
@@ -88,9 +95,10 @@ def register_tools(
 
     @server.tool()
     async def edgecem_plan(problem: Problem) -> dict[str, Any]:
-        """Split an array, radome and platform problem into domains and choose solvers.
+        """Split an antenna, radome and platform problem into domains and choose solvers.
 
-        Nothing is solved. edgecem_capabilities has a complete example of ``problem``.
+        Nothing is solved. edgecem_capabilities has complete examples of ``problem``. It holds
+        exactly one of ``array``, ``aperture`` and ``near_field``.
         Returns the chosen split with expected error, unknowns, memory and time, and every
         alternative with the reason it was not chosen. ``feasible`` is false when no supported
         split meets accuracy_db within the limits.
@@ -114,7 +122,7 @@ def register_tools(
         Returns scan results per frequency and plane, the radome's effect if there is one, and
         ``status``: "ok", or "suspect" with ``failed_checks``, in which case do not rely on the
         numbers. Quote expected_error_db with any result. Files: summary.json,
-        problem.json, Touchstone S-parameters and a far-field table per frequency. Runs take
+        problem.json, Touchstone S-parameters of an array and a far-field table per frequency. Runs take
         seconds to minutes; edgecem_plan gives an estimate.
         """
 
@@ -224,6 +232,28 @@ def register_tools(
         pattern, the wall, the scan and the evidence. Give the path together with the ``label``.
         """
         return await _guard(lambda: write_report(runs.finished(run_id)))
+
+    @server.tool()
+    async def edgecem_near_field(
+        source: Annotated[str, Field(description="A .csv file, or a .and file that HFSS exports")],
+        out: Annotated[
+            str | None, Field(description="Write it as this .csv file, for near_field.path")
+        ] = None,
+        replace: Annotated[bool, Field(description="Let ``out`` replace a file")] = False,
+    ) -> dict[str, Any]:
+        """Check an antenna's near field, and convert it for use in a problem.
+
+        The field must be known all around the antenna. A wrong time convention, scale between E
+        and H or direction of the normals is refused. The check cannot see a wrong overall scale:
+        compare ``radiated_power_w`` with what the antenna should radiate.
+        """
+
+        def work() -> dict[str, Any]:
+            target = None if out is None else write_path(out)
+            reply = near_field(read_path(source), target, replace)
+            return reply if out is None else {**reply, "file": out}
+
+        return await _guard(work)
 
     @server.tool()
     async def edgecem_wall_response(

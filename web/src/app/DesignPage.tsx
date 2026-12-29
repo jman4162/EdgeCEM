@@ -39,7 +39,9 @@ function Preview({ problem }: { problem: Problem }) {
     if (!stage || !shown) return;
     stage.setTheme(theme);
     stage.setCases(['covered']);
-    drawParts(stage, shown, lam, problem.scan?.phi_deg[0] ?? 0);
+    // of the places where a gimbal puts the antenna, the first; a mesh of an array has no such tags
+    const position = shown.array.regions[0]?.startsWith('beam ') ? 0 : undefined;
+    drawParts(stage, shown, lam, problem.scan?.phi_deg[0] ?? 0, undefined, position);
     // aim again when the thing to look at has another size, not while a number changes a little
     const { a, b } = windowFor(shown);
     const next = [(a[1] ?? 0) / lam, (b[0] ?? 0) / lam, (b[1] ?? 0) / lam];
@@ -98,7 +100,12 @@ function Verdict() {
   return (
     <section className="verdict-box" aria-label="Plan">
       <div role="status">
-        {planError ? (
+        {app.problem?.near_field?.path === '' ? (
+          <>
+            <h2>No near-field file yet</h2>
+            <p>Type its name above to see whether it can be solved.</p>
+          </>
+        ) : planError ? (
           <>
             <h2 className="bad">This cannot be planned</h2>
             <p>{sentence(planError)}</p>

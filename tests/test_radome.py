@@ -9,6 +9,7 @@ from edgecem.layers import Layer, LayerStack
 from edgecem.primitives import plate, strip_dipole
 from edgecem.radome import Radome, compare, cover, cover_thin, reflects_too_much, wall_map
 from edgecem.results import AccuracyWarning
+from edgecem.sources import PlaneWave
 from edgecem.verify.shell import centred_dipole_impedance_change, dipole_in_shell
 from two_sheets import TwoSheets, solve_with_two_sheets
 
@@ -252,16 +253,21 @@ def test_sandwich_ogive_matches_two_sheets_solved_in_full(array, length):
         assert np.abs(a.boresight_error - b.boresight_error).max() < 2.5
 
 
-def test_grazing_fraction_zero_first_pass_is_preserved():
+def test_only_the_field_of_the_antenna_counts_as_grazing():
     from edgecem.radome import _Wall
 
     wall = _Wall(WALL, F, np.array([[0.0, 0.0, 1.0]]), np.array([1.0]))
-    assert wall.grazing_fraction is None
-    wall._record_grazing(np.array([[1.0]]), np.array([[1.0]]))
+    head_on, steep = (
+        PlaneWave.arriving_from(np.pi - np.radians(t), 0.0).fields(2 * np.pi, np.zeros((1, 3)))
+        for t in (0, 80)
+    )
     assert wall.grazing_fraction == 0.0
-    # a steep second pass must not overwrite pass 1's 0.0
-    wall._record_grazing(np.array([[1.0]]), np.array([[0.1]]))
+    wall.respond(*head_on, None, first=True)
+    wall.respond(*steep, None)  # a later pass
     assert wall.grazing_fraction == 0.0
+    wall.respond(*steep, None, first=True)
+    share = np.cos(np.radians(80)) / (1 + np.cos(np.radians(80)))
+    assert wall.grazing_fraction == pytest.approx(share)
 
 
 @pytest.mark.slow

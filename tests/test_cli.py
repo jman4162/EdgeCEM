@@ -6,10 +6,12 @@ import sys
 
 import pytest
 
-from edgecem import planner
+from edgecem import planner, tools
 from edgecem.bundle import load_view
 from edgecem.cli import main
-from edgecem.tools import EXAMPLE
+from edgecem.interop import nearfield
+from edgecem.tools import EXAMPLE, EXAMPLE_APERTURE
+from near_field_file import write_dish
 
 SMALL = {
     "frequencies_hz": [10e9],
@@ -206,3 +208,78 @@ def test_as_a_program_with_a_problem_on_stdin():
         [sys.executable, "-m", "edgecem", "nonsense"], capture_output=True, text=True, check=False
     )
     assert usage.returncode == 2
+
+
+def test_the_dish_example_can_be_planned(capsys, problem):
+    code, example, _ = run(capsys, "example", "--antenna", "aperture")
+    assert (code, example) == (0, EXAMPLE_APERTURE)
+    code, plan, _ = run(capsys, "plan", problem(example))
+    assert code == 0
+    assert plan["chosen"]["solvers"]["antenna"] == "given aperture field"
+
+
+def test_a_near_field_is_checked_and_converted(capsys, problem, tmp_path):
+    source = write_dish(tmp_path / "dish.csv")
+    code, reply, _ = run(capsys, "nearfield", source, "--out", tmp_path / "copy.csv")
+    assert (code, reply["status"]) == (0, "ok")
+    assert reply["frequencies"][0]["field_left_inside"] < 0.05
+    ask = {"frequencies_hz": [10e9], "near_field": {"path": reply["file"]}}
+    code, plan, _ = run(capsys, "plan", problem(ask))
+    assert code == 0
+    assert plan["chosen"]["solvers"]["antenna"] == "imported near field"
+
+
+def test_converting_a_near_field_does_not_replace_a_file_unasked(capsys, tmp_path):
+    source = write_dish(tmp_path / "dish.csv")
+    before = source.read_bytes()
+    code, reply, _ = run(capsys, "nearfield", source, "--out", source)
+    assert code == 2
+    assert "exists" in json.dumps(reply)
+    assert source.read_bytes() == before
+    assert run(capsys, "nearfield", source, "--out", source, "--replace")[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda e, h: (e.conj(), h.conj()), "exp(-j omega t)"),
+        (lambda e, h: (e, -h), "wrong sign"),
+        (lambda e, h: (e, 377 * h), "377"),
+    ],
+    ids=["conjugate", "inward", "scaled"],
+)
+def test_a_wrong_near_field_is_bad_input_and_writes_nothing(capsys, tmp_path, change, message):
+    source = write_dish(tmp_path / "dish.csv", change)
+    code, reply, _ = run(capsys, "nearfield", source, "--out", tmp_path / "copy.csv")
+    assert code == 2
+    assert message in reply["error"], reply
+    assert not (tmp_path / "copy.csv").exists()
+
+
+def test_a_near_field_too_large_to_read_back_is_not_written(capsys, tmp_path, monkeypatch):
+    source = write_dish(tmp_path / "dish.csv")
+    fields = nearfield.read_csv(source)
+    monkeypatch.setattr(tools, "read_csv", lambda _: fields)
+    monkeypatch.setattr(nearfield, "MAX_ROWS", len(fields[0].points) - 1)
+    code, reply, _ = run(capsys, "nearfield", source, "--out", tmp_path / "copy.csv")
+    assert code == 2
+    assert "rows" in reply["error"]
+    assert not (tmp_path / "copy.csv").exists()
+
+
+def test_a_near_field_with_more_samples_than_a_plan_takes_says_so(capsys, tmp_path, monkeypatch):
+    source = write_dish(tmp_path / "dish.csv")
+    monkeypatch.setattr(planner, "MAX_MESH_TRIANGLES", 100)
+    code, reply, _ = run(capsys, "nearfield", source)
+    assert (code, reply["status"]) == (4, "suspect")
+    assert "samples at one frequency" in reply["warnings"][0]
+
+
+def test_near_fields_of_other_kinds_or_none_are_bad_input(capsys, tmp_path):
+    assert run(capsys, "nearfield", tmp_path / "none.csv")[0] == 2
+    source = write_dish(tmp_path / "dish.csv")
+    assert run(capsys, "nearfield", source, "--out", tmp_path / "dish.txt")[0] == 2
+    source.rename(tmp_path / "dish.ffs")
+    code, reply, _ = run(capsys, "nearfield", tmp_path / "dish.ffs")
+    assert code == 2
+    assert "HFSS" in reply["error"]

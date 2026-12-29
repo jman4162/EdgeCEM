@@ -56,6 +56,7 @@ def dipole_in_shell(
     moment: ArrayLike,
     theta: ArrayLike,
     phi: ArrayLike,
+    magnetic: bool = False,
 ) -> tuple[ComplexArray, ComplexArray]:
     """Far field ``(F_theta, F_phi)`` in volts for matching direction arrays.
 
@@ -68,9 +69,12 @@ def dipole_in_shell(
     stack : LayerStack or None
         Layers from the inside out; ``None`` removes the shell.
     position, moment : array, shape (3,)
-        Dipole position in metres (inside the shell) and moment in ampere metres.
+        Dipole position in metres (inside the shell) and moment in ampere metres, or in volt
+        metres for a magnetic dipole.
     theta, phi : array
         Far-field directions in radians.
+    magnetic : bool
+        Whether the dipole is a magnetic one.
     """
     k = wavenumber(frequency)
     r_d, p = np.asarray(position, dtype=float), np.asarray(moment, dtype=complex)
@@ -85,7 +89,9 @@ def dipole_in_shell(
             continue
         carried, outer = _through_shell(n, k, inner_radius, stack.at(frequency), tm)
         inside.append(_cross(outer[:, 0], outer[:, 1]) / _cross(carried[:, 0], outer[:, 1]))
-    c, d = inside
+    # the magnetic field inside is the electric field of the dual problem: polarization turned by a
+    # quarter turn, and the two kinds of waves with each other's coefficients
+    c, d = inside[::-1] if magnetic else inside
     psi, _, dpsi, _ = riccati(n, rho)
     t, f = np.atleast_1d(np.asarray(theta, float)), np.atleast_1d(np.asarray(phi, float))
     t, f = np.broadcast_arrays(t, f)
@@ -95,6 +101,8 @@ def dipole_in_shell(
     for pol in spherical_basis(t, f):
         # wave frame: z along propagation (-far), x along the polarization
         z = -far
+        if magnetic:
+            pol = np.cross(z, pol)
         y = np.cross(z, pol)
         ux, uy, uz = pol @ unit, y @ unit, np.clip(z @ unit, -1, 1)
         ang, az = np.arccos(uz), np.arctan2(uy, ux)
@@ -109,7 +117,7 @@ def dipole_in_shell(
         th_hat, ph_hat = spherical_basis(ang, az)
         local = e_r[:, None] * directions(ang, az) + e_t[:, None] * th_hat + e_p[:, None] * ph_hat
         field = local[:, :1] * pol + local[:, 1:2] * y + local[:, 2:] * z
-        out.append(-1j * k * ETA0 / (4 * np.pi) * (field @ p))
+        out.append(-1j * k / (4 * np.pi) * (-1.0 if magnetic else ETA0) * (field @ p))
     return out[0], out[1]
 
 

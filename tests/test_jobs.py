@@ -164,6 +164,17 @@ def test_closing_stops_what_is_running(tmp_path):
     assert not folder.exists()
 
 
+def test_a_relative_place_for_the_lock_is_the_same_for_every_job(jobs, tmp_path, monkeypatch):
+    """Each job runs in a folder of its own, where the same words would name another file."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EDGECEM_LOCK_DIR", "locks")
+    with solver_slot():
+        jobs.start("a", SMALL, tmp_path / "a")
+        status = wait(jobs, "a", lambda s: "waiting" in s["progress"] or ended(s))
+        assert status["state"] == "running"
+    assert wait(jobs, "a", ended)["state"] == "finished"
+
+
 def test_without_a_place_for_the_lock_solving_still_works(monkeypatch, tmp_path):
     blocked = tmp_path / "file"
     blocked.write_text("")

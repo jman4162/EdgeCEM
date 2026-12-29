@@ -69,7 +69,8 @@ def load_mesh(
     scale = 1.0 if kind in _STATES_UNIT else _UNITS[unit]
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder) / "mesh.npz"
-        command = [sys.executable, "-m", "edgecem.cad", str(file.resolve()), str(out)]
+        # -P: files in the working folder must not be imported in place of gmsh or Python's modules
+        command = [sys.executable, "-P", "-m", "edgecem.cad", str(file.resolve()), str(out)]
         try:
             run = subprocess.run(
                 [*command, repr(max_edge / scale)],

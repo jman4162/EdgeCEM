@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -157,6 +158,19 @@ def test_only_png_files_are_written(saved, tmp_path):
 @pytest.mark.parametrize("quantity", ["incidence", "loss", "phase"])
 def test_wall_quantities(saved, quantity):
     assert quantity in words(draw(load_view(saved), "wall", quantity=quantity)).lower()
+
+
+def test_a_new_run_removes_the_pictures_of_the_old_one(outcome, tmp_path):
+    """Their labels speak of a design that the folder no longer holds."""
+    planner.write_run(tmp_path, outcome, fields=True)
+    old = [render(tmp_path, view)["file"] for view in VIEWS]
+    named = render(tmp_path, "pattern", tmp_path / "mine.png")["file"]
+    other = tmp_path / "wave_3GHz_theta0_phi90.png"
+    other.write_bytes(b"made by someone else")
+    planner.write_run(tmp_path, outcome)
+    assert not any(Path(f).exists() for f in old)
+    assert Path(named).exists()
+    assert other.exists()
 
 
 def test_without_matplotlib_the_message_says_what_to_install(saved, monkeypatch):
