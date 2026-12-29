@@ -2,10 +2,18 @@
 
 import { wavelength } from '../physics/steer';
 
+/** Either constants or a material, never both. */
 export interface Layer {
   thickness_m: number;
-  eps_r: number;
+  eps_r?: number;
   loss_tangent?: number;
+  material?: string;
+}
+
+/** How far every layer may be off, either way. `eps_r` is a fraction. */
+export interface Limits {
+  thickness_m: number;
+  eps_r: number;
 }
 export interface Radome {
   shape: 'flat' | 'dome' | 'ogive';

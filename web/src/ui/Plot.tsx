@@ -9,6 +9,8 @@ export interface Series {
   colour: string;
   y: ArrayLike<number | null>;
   dashed?: boolean;
+  /** Lowest and highest value it may take, drawn as a shaded band. */
+  band?: [ArrayLike<number>, ArrayLike<number>];
 }
 
 interface PlotProps {
@@ -99,6 +101,15 @@ export function Plot(props: PlotProps) {
     }
     return out;
   };
+  const between = ([low, high]: NonNullable<Series['band']>): string => {
+    const edge = (y: ArrayLike<number>, i: number): string =>
+      `${px(x[i] ?? 0).toFixed(1)},${py(Math.min(y[i] ?? 0, y1 + (y1 - y0))).toFixed(1)}`;
+    const along = Array.from(x, (_, i) => i);
+    return `M${along.map((i) => edge(high, i)).join('L')}L${along
+      .reverse()
+      .map((i) => edge(low, i))
+      .join('L')}Z`;
+  };
   const closest = (at: number): number => {
     let best = 0;
     for (let i = 1; i < x.length; i++) {
@@ -113,7 +124,11 @@ export function Plot(props: PlotProps) {
   const step = (by: number): void =>
     setNear((i) => Math.min(Math.max((i ?? closest(mark?.x ?? x0)) + by, 0), x.length - 1));
 
-  const value = (s: Series, i: number): string => fixed(s.y[i], digits, props.yUnit);
+  const value = (s: Series, i: number): string => {
+    const at = fixed(s.y[i], digits, props.yUnit);
+    if (!s.band) return at;
+    return `${at} (${fixed(s.band[0][i], digits)} to ${fixed(s.band[1][i], digits)})`;
+  };
   const xTicks = props.xTicks ?? niceTicks(x0, x1, Math.max(3, w / 80));
   const nearX = near === null ? null : (x[near] ?? null);
   return (
@@ -186,6 +201,17 @@ export function Plot(props: PlotProps) {
           <line className="mark" x1={px(mark.x)} x2={px(mark.x)} y1={PAD.top} y2={PAD.top + h} />
         )}
         <g clipPath={`url(#${id}-clip)`}>
+          {series.map(
+            (s) =>
+              s.band && (
+                <path
+                  key={s.name}
+                  d={between(s.band)}
+                  className="band"
+                  style={{ fill: s.colour }}
+                />
+              ),
+          )}
           {series.map((s) => (
             <path
               key={s.name}

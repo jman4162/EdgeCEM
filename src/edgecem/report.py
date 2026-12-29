@@ -88,9 +88,11 @@ def payload(folder: str | Path, explore: bool = True) -> dict[str, Any]:
     if summary is not None:
         summary.pop("files", None)
     run = {"name": folder.resolve().name, "view": view, "summary": summary, "problem": problem}
-    body = (problem or {}).get("platform") or {}
-    if body.get("path"):  # a page is sent to others, who need not know where files are kept
-        run = _renamed(run, body["path"], Path(body["path"]).name)
+    # a page is sent to others, who need not know where files are kept; the longest path first,
+    # because one can be the start of another
+    kept = {place[key] for place, key in file_names(problem or {})}
+    for path in sorted(kept, key=len, reverse=True):
+        run = _renamed(run, path, Path(path).name)
     pack = Pack()
     out = {
         "kind": "edgecem-payload",
@@ -185,6 +187,15 @@ def embed(page: str, data: dict[str, Any] | None, connect: bool = False) -> str:
     meta = f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
     page = page.replace("<head>", f"<head>\n{meta}", 1)
     return _SLOT.sub(lambda slot: slot[1] + text + slot[2], page)
+
+
+def file_names(problem: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
+    """Where a problem names files: each as the object that holds the name, and its key."""
+    platform = problem.get("platform") or {}
+    layers = (problem.get("radome") or {}).get("layers") or []
+    return [(platform, "path")] * bool(platform.get("path")) + [
+        (x, "material") for x in layers if (x.get("material") or "").lower().endswith(".csv")
+    ]
 
 
 def _renamed(node: Any, old: str, new: str) -> Any:

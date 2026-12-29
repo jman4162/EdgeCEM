@@ -25,12 +25,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from edgecem import planner
-from edgecem.bundle import check_fields, geometry_meshes, wall_loss
-from edgecem.layers import Layer, LayerStack
-from edgecem.problem import Problem
-from edgecem.report import Pack, embed, explore_payload, payload, viewer
+from edgecem.bundle import check_fields, geometry_meshes
+from edgecem.materials import MaterialLayer, wall_of
+from edgecem.problem import LayerSpec, Problem
+from edgecem.report import Pack, embed, explore_payload, file_names, payload, viewer
 from edgecem.results import plain
-from edgecem.tools import capabilities
+from edgecem.tolerance import Tolerance, wall_spread
+from edgecem.tools import capabilities, check_spread
 from edgecem.workspace import Runs, Workspace
 
 if TYPE_CHECKING:
@@ -77,6 +78,7 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
     space = Workspace(workspace)
     runs = Runs(space.existing, space.inside)
     planning = _Turns()  # meshing and CAD import, one at a time
+    charting = _Turns()  # thousands of walls for each frequency
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     def allowed(request: Request) -> bool:
@@ -149,21 +151,41 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
         return reply
 
     def wall(data: dict[str, Any]) -> dict[str, Any]:
-        try:
-            layers = [
-                Layer(float(x["thickness_m"]), float(x["eps_r"]), float(x.get("loss_tangent", 0)))
-                for x in _list(data, "layers")
-            ]
-            frequencies = [float(f) for f in _list(data, "frequencies_hz")]
-        except (KeyError, TypeError, AttributeError) as error:
-            raise ValueError(
-                "each layer needs numbers for thickness_m and eps_r, and frequencies_hz must be numbers"
-            ) from error
-        if not all(np.isfinite(f) and f > 0 for f in frequencies):
+        specs = [LayerSpec.from_dict(x) for x in _list(data, "layers")]
+        stack = wall_of(runs.localize_layers(specs))
+        frequencies = _list(data, "frequencies_hz")
+        if not all(isinstance(f, (int, float)) and np.isfinite(f) and f > 0 for f in frequencies):
             raise ValueError("frequencies_hz must be positive and finite")
-        pack = Pack()
-        table = pack.walk(wall_loss(LayerStack(layers), frequencies), {})
-        return {"wall": table, "blob": pack.text()}
+        for x in stack.layers:
+            for f in frequencies:
+                if isinstance(x, MaterialLayer) and not x.material.covers(f):
+                    raise ValueError(x.material.gap(f))
+        limits = data.get("tolerance")
+        if limits is not None and not isinstance(limits, dict):
+            raise ValueError("tolerance must be an object")
+        try:
+            tolerance = Tolerance(**limits) if limits else Tolerance(0.0, 0.0, 0.0)
+        except TypeError as error:
+            raise ValueError(
+                "tolerance takes thickness_m, eps_r and loss_tangent, all numbers"
+            ) from error
+        angles = np.arange(0, 86, 1.0)
+        if limits:
+            check_spread(stack, len(frequencies), len(angles))
+        rows = []
+        with charting.take(str(data.get("page", ""))) as go_on:
+            spreads = []
+            for f in frequencies:
+                go_on()
+                spreads.append(wall_spread(stack, f, np.cos(np.radians(angles)), tolerance))
+        for f, s in zip(frequencies, spreads, strict=True):
+            parts = {"loss": s.loss_db, "low": s.loss_low_db, "high": s.loss_high_db}
+            row = {
+                name: dict(zip(("te", "tm"), v.tolist(), strict=True)) for name, v in parts.items()
+            }
+            layers = [{"eps_r": x.eps_r, "loss_tangent": x.loss_tangent} for x in stack.at(f)]
+            rows.append({"frequency_hz": f, "layers": layers, "walls": s.walls, **row})
+        return {"incidence_deg": angles.tolist(), "rows": rows}
 
     def begin(data: dict[str, Any]) -> dict[str, Any]:
         run_id = str(data.get("run_id", ""))
@@ -180,13 +202,14 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
     def view(run_id: str) -> dict[str, Any]:
         folder = runs.finished(run_id)
         data = payload(folder, explore=False)
-        body = (data["run"]["problem"] or {}).get("platform") or {}
-        if body.get("path"):
-            # a page for others holds only the file name; here a copy of the design needs the rest
+        problem = data["run"]["problem"]
+        if problem:
+            # a page for others holds only file names; here a copy of the design needs the rest
             given = json.loads((folder / "problem.json").read_text(encoding="utf-8"))
-            path = (space.root / given["platform"]["path"]).resolve()
-            if path.is_file() and path.is_relative_to(space.root):
-                body["path"] = path.relative_to(space.root).as_posix()
+            for (shown, key), (kept, _) in zip(file_names(problem), file_names(given), strict=True):
+                path = (space.root / kept[key]).resolve()
+                if path.is_file() and path.is_relative_to(space.root):
+                    shown[key] = path.relative_to(space.root).as_posix()
         return data
 
     def report(run_id: str) -> str:
@@ -218,7 +241,7 @@ def create_app(workspace: str | Path, token: str, port: int) -> Starlette:
 
 
 class _Turns:
-    """Lets one plan be made at a time, and drops those that a newer one has replaced.
+    """Lets one piece of work be done at a time, and drops what a newer request has replaced.
 
     A browser that no longer wants an answer cannot stop the thread that works on it.
     """
@@ -230,8 +253,11 @@ class _Turns:
         self._newest: dict[str, int] = {}
 
     @contextlib.contextmanager
-    def take(self, page: str) -> Iterator[None]:
-        """Wait for the turn of ``page``, which names an open page; without a name, just wait."""
+    def take(self, page: str) -> Iterator[Callable[[], None]]:
+        """Wait for the turn of ``page``, which names an open page; without a name, just wait.
+
+        Long work calls what it is given now and then, which raises once it has been replaced.
+        """
         with self._change:
             self._count += 1
             mine = self._count
@@ -242,12 +268,15 @@ class _Turns:
             def replaced() -> bool:
                 return bool(page) and self._newest[page] != mine
 
+            def go_on() -> None:
+                if replaced():
+                    raise ValueError("a newer design has replaced this one")
+
             self._change.wait_for(lambda: replaced() or not self._busy)
-            if replaced():
-                raise ValueError("a newer design has replaced this one")
+            go_on()
             self._busy = True
         try:
-            yield
+            yield go_on
         finally:
             with self._change:
                 self._busy = False

@@ -16,6 +16,10 @@
 - `edgecem explore` writes a page of 48 radomes solved in advance, for people new to radomes.
 - `edgecem ui`, a local app: edit a design and see its geometry, wall loss and plan as you type, solve in the
   background, open any run in the folder, and copy the design as a file, a command or Python.
+- Materials whose permittivity follows frequency, from a small library with sources, ranges and
+  uncertainties or from a CSV file (`edgecem.materials`). The planner refuses frequencies outside them.
+- `edgecem wall --tolerance` and `edgecem.tolerance`: extremes of loss and phase when layers are not
+  exactly as designed. The local app draws them as a band.
 - `summary.json` records package versions and a hash of the problem. Numbers that are not finite are
   written as null, which JSON allows, instead of NaN.
 

@@ -78,6 +78,10 @@ def test_the_page_does_not_say_where_files_are_kept(page, folder, tmp_path):
     copy = shutil.copytree(folder, tmp_path / "copy")
     body = {"shape": "file", "path": "/Users/someone/client/part.step"}
     problem = json.loads((copy / "problem.json").read_text()) | {"platform": body}
+    problem["radome"]["layers"][0] = {
+        "thickness_m": 1e-3,
+        "material": "/Users/someone/client/a.csv",
+    }
     (copy / "problem.json").write_text(json.dumps(problem))
     summary = json.loads((copy / "summary.json").read_text())
     summary["results"][0]["warnings"] = [f"{body['path']} has holes"]
@@ -86,6 +90,7 @@ def test_the_page_does_not_say_where_files_are_kept(page, folder, tmp_path):
     html = (copy / "report.html").read_text()
     data = read(html)["run"]
     assert data["problem"]["platform"]["path"] == "part.step"
+    assert data["problem"]["radome"]["layers"][0]["material"] == "a.csv"
     assert data["summary"]["results"][0]["warnings"] == ["part.step has holes"]
     assert "/Users/someone" not in html
     assert str(folder.parent) not in html

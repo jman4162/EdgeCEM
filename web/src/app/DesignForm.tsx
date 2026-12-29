@@ -2,6 +2,7 @@
 
 import { wavelength } from '../physics/steer';
 import { Choice } from '../ui/controls';
+import { frequency } from '../ui/format';
 import {
   type Layer,
   metres,
@@ -11,6 +12,7 @@ import {
   type Radome,
   replatform,
   reshape,
+  show,
   tidy,
 } from './design';
 import { ListField, NumberField, TextField } from './fields';
@@ -165,8 +167,6 @@ function RadomePart({ problem }: { problem: Problem }) {
   const set = (change: Partial<Radome>): void => {
     if (radome) edit({ ...problem, radome: { ...radome, ...change } });
   };
-  const setLayer = (i: number, change: Partial<Layer>): void =>
-    set({ layers: radome?.layers.map((x, k) => (k === i ? { ...x, ...change } : x)) });
   return (
     <section>
       <h3>Radome</h3>
@@ -249,65 +249,22 @@ function RadomePart({ problem }: { problem: Problem }) {
               </button>
             ))}
           </div>
-          <table className="edit-layers">
-            <caption>Layers of the wall, from the antenna outward</caption>
-            <thead>
-              <tr>
-                <th scope="col">Thickness</th>
-                <th scope="col">Permittivity</th>
-                <th scope="col">Loss tangent</th>
-                <td />
-              </tr>
-            </thead>
-            <tbody>
-              {radome.layers.map((x, i) => (
-                // layers have no identity but their place
-                <tr key={`${radome.layers.length}-${i}`}>
-                  <td>
-                    <NumberField
-                      hideLabel
-                      label={`Thickness of layer ${i + 1}`}
-                      value={x.thickness_m}
-                      {...long}
-                      above={0}
-                      onChange={(thickness_m) => setLayer(i, { thickness_m })}
-                    />
-                  </td>
-                  <td>
-                    <NumberField
-                      hideLabel
-                      label={`Permittivity of layer ${i + 1}`}
-                      value={x.eps_r}
-                      least={1}
-                      onChange={(eps_r) => setLayer(i, { eps_r })}
-                    />
-                  </td>
-                  <td>
-                    <NumberField
-                      hideLabel
-                      label={`Loss tangent of layer ${i + 1}`}
-                      value={x.loss_tangent ?? 0}
-                      least={0}
-                      onChange={(loss_tangent) => setLayer(i, { loss_tangent })}
-                    />
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="icon"
-                      aria-label={`Remove layer ${i + 1}`}
-                      disabled={radome.layers.length === 1}
-                      onClick={() => set({ layers: radome.layers.filter((_, k) => k !== i) })}
-                    >
-                      <svg viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M4 4l8 8M12 4l-8 8" />
-                      </svg>
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="edit-layers">
+            <p className="note">Layers of the wall, from the antenna outward</p>
+            {radome.layers.map((x, i) => (
+              <LayerFields
+                key={`${radome.layers.length}-${i}`}
+                layer={x}
+                n={i + 1}
+                long={long}
+                only={radome.layers.length === 1}
+                onChange={(next) =>
+                  set({ layers: radome.layers.map((y, k) => (k === i ? next : y)) })
+                }
+                onRemove={() => set({ layers: radome.layers.filter((_, k) => k !== i) })}
+              />
+            ))}
+          </div>
           <button
             type="button"
             className="plain"
@@ -321,6 +278,113 @@ function RadomePart({ problem }: { problem: Problem }) {
         </>
       )}
     </section>
+  );
+}
+
+interface LayerProps {
+  layer: Layer;
+  n: number;
+  long: { scale: number; unit: string };
+  only: boolean;
+  onChange: (layer: Layer) => void;
+  onRemove: () => void;
+}
+
+const OWN = '';
+
+function LayerFields({ layer, n, long, only, onChange, onRemove }: LayerProps) {
+  const { materials, wall, wallOf, wallError, problem } = useApp();
+  const known = materials.find((m) => m.name === layer.material);
+  // the chart of an earlier design may have another material in this place
+  const last = wallOf === problem ? wall?.rows[wall.rows.length - 1] : undefined;
+  const now = last?.layers[n - 1];
+  // without a chart, because the material does not reach this frequency, take its middle
+  const own = now ?? (wallOf === problem && wallError ? known?.at_middle : undefined);
+  const choose = (name: string): void => {
+    const { thickness_m } = layer;
+    if (name !== OWN) onChange({ thickness_m, material: name });
+    else if (own)
+      onChange({
+        thickness_m,
+        eps_r: +own.eps_r.toFixed(3),
+        loss_tangent: +own.loss_tangent.toPrecision(3),
+      });
+  };
+  return (
+    <fieldset className="layer">
+      <legend className="unseen">Layer {n}</legend>
+      <span className="pick">
+        <span aria-hidden="true">{n}</span>
+        <select
+          aria-label={`Material of layer ${n}`}
+          value={layer.material ?? OWN}
+          onChange={(e) => choose(e.target.value)}
+        >
+          <option value={OWN} disabled={layer.material !== undefined && !own}>
+            Own values
+          </option>
+          {layer.material && !known && <option value={layer.material}>{layer.material}</option>}
+          {materials.map((m) => (
+            <option key={m.name} value={m.name}>
+              {m.name.replaceAll('_', ' ')}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="icon"
+          aria-label={`Remove layer ${n}`}
+          disabled={only}
+          onClick={onRemove}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </span>
+      <div className="three">
+        <NumberField
+          label="Thickness"
+          name={`Thickness of layer ${n}`}
+          value={layer.thickness_m}
+          {...long}
+          above={0}
+          onChange={(thickness_m) => onChange({ ...layer, thickness_m })}
+        />
+        {layer.material === undefined ? (
+          <>
+            <NumberField
+              label="Permittivity"
+              name={`Permittivity of layer ${n}`}
+              value={layer.eps_r ?? 1}
+              least={1}
+              onChange={(eps_r) => onChange({ ...layer, eps_r })}
+            />
+            <NumberField
+              label="Loss tangent"
+              name={`Loss tangent of layer ${n}`}
+              value={layer.loss_tangent ?? 0}
+              least={0}
+              onChange={(loss_tangent) => onChange({ ...layer, loss_tangent })}
+            />
+          </>
+        ) : (
+          <p className="note values">
+            {now &&
+              last &&
+              `${now.eps_r.toFixed(3)}, loss tangent ${show(+now.loss_tangent.toPrecision(3))} at ${frequency(last.frequency_hz)}. `}
+            {known &&
+              `Measured from ${show(+(known.low_hz / 1e9).toPrecision(4))} to ${show(+(known.high_hz / 1e9).toPrecision(4))} GHz.`}
+          </p>
+        )}
+      </div>
+      {known && (
+        <details className="note">
+          <summary>Where the values come from</summary>
+          {known.source}. {known.note}
+        </details>
+      )}
+    </fieldset>
   );
 }
 

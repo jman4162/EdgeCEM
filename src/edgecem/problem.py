@@ -78,8 +78,20 @@ class LayerSpec:
 
     __pydantic_config__: ClassVar[dict[str, str]] = _STRICT
     thickness_m: float
-    eps_r: float
-    loss_tangent: float = 0.0
+    eps_r: float | None = _about(
+        "Relative permittivity, the same at every frequency. Give this or material.", default=None
+    )
+    loss_tangent: float | None = _about("With eps_r. Default 0.", default=None)
+    material: str | None = _about(
+        "Instead of eps_r: a name from capabilities.materials, or a .csv file with the columns "
+        "frequency_hz,eps_r,loss_tangent.",
+        default=None,
+    )
+
+    @classmethod
+    def from_dict(cls, data: Any) -> LayerSpec:
+        """Build from JSON data; unknown or missing keys raise an error that names them."""
+        return _build(cls, data, "layer")
 
 
 @dataclass(frozen=True)
@@ -206,11 +218,18 @@ class Problem:
             if not r.layers:
                 raise ValueError("radome.layers is empty")
             for i, layer in enumerate(r.layers):
+                if (layer.material is None) == (layer.eps_r is None):
+                    raise ValueError(f"radome.layers[{i}] needs either eps_r or a material")
+                if layer.material is not None and layer.loss_tangent is not None:
+                    raise ValueError(
+                        f"radome.layers[{i}] has a material, which brings its own loss_tangent"
+                    )
+                eps_r = 1.0 if layer.eps_r is None else layer.eps_r
                 if not (
                     _pos(layer.thickness_m)
-                    and math.isfinite(layer.eps_r)
-                    and layer.eps_r >= 1
-                    and _nonneg(layer.loss_tangent)
+                    and math.isfinite(eps_r)
+                    and eps_r >= 1
+                    and _nonneg(layer.loss_tangent or 0.0)
                 ):
                     raise ValueError(
                         f"radome.layers[{i}] needs finite thickness_m > 0, eps_r >= 1 and "

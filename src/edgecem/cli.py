@@ -123,6 +123,7 @@ def _run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     from edgecem import planner
     from edgecem.bundle import check_fields
     from edgecem.jobs import solver_slot, stop_with_parent
+    from edgecem.tools import brief
 
     work = _make_plan(args.problem)
     if not work.feasible:
@@ -137,11 +138,20 @@ def _run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     with solver_slot(_say):
         outcome = planner.run(work, args.out, progress=_say, fields=args.fields)
     _say(f"wrote {args.out}: {outcome.label}")
-    return (OK if outcome.status == "ok" else SUSPECT), outcome.summary
+    return (OK if outcome.status == "ok" else SUSPECT), brief(outcome.summary)
+
+
+def _number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _wall(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     from edgecem.problem import LayerSpec
+    from edgecem.tolerance import Tolerance
     from edgecem.tools import wall_response
 
     if bool(args.problem) == bool(args.layer):
@@ -156,15 +166,31 @@ def _wall(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         else:
             layers = []
             for text in args.layer:
-                values = [float(x) for x in text.split(",")]
-                if len(values) not in (2, 3):
-                    raise ValueError(f"--layer {text!r} is not THICKNESS_M,EPS_R[,LOSS_TANGENT]")
-                layers.append(LayerSpec(*values))
+                thickness, *rest = text.split(",")
+                if len(rest) == 1 and not _number(rest[0]):
+                    layers.append(LayerSpec(float(thickness), material=rest[0]))
+                elif len(rest) in (1, 2):
+                    eps_r, loss = float(rest[0]), float(rest[1]) if len(rest) > 1 else None
+                    layers.append(LayerSpec(float(thickness), eps_r, loss))
+                else:
+                    raise ValueError(
+                        f"--layer {text!r} is not THICKNESS_M,EPS_R[,LOSS_TANGENT] or "
+                        "THICKNESS_M,MATERIAL"
+                    )
             frequencies = args.frequencies_hz
             if not frequencies:
                 raise ValueError("--layer needs --frequencies-hz")
-        return OK, wall_response(layers, frequencies, args.incidence_deg)
-    except (ValueError, TypeError) as error:
+        tolerance = None
+        if args.tolerance:
+            limits = [float(x) if x else None for x in args.tolerance.split(",")]
+            if len(limits) > 3 or limits[0] is None:
+                raise ValueError(
+                    "--tolerance is THICKNESS_M[,EPS_R_FRACTION[,LOSS_TANGENT]], for example 5e-5,0.02"
+                )
+            tolerance = Tolerance(limits[0], *limits[1:])
+        reply = wall_response(layers, frequencies, args.incidence_deg, tolerance)
+        return SUSPECT if reply.get("status") == "suspect" else OK, reply
+    except (ValueError, TypeError, OSError) as error:
         raise _InputError(str(error)) from error
 
 
@@ -248,7 +274,8 @@ def _parser() -> argparse.ArgumentParser:
         "--layer",
         action="append",
         metavar="THICKNESS_M,EPS_R[,LOSS_TANGENT]",
-        help="one layer, from the antenna side outward; repeat for more",
+        help="one layer, from the antenna side outward; repeat for more. THICKNESS_M,MATERIAL takes "
+        "a material that 'edgecem capabilities' lists, or a .csv file",
     )
     sub.add_argument("--frequencies-hz", type=_numbers, metavar="F1,F2,...")
     sub.add_argument(
@@ -256,6 +283,13 @@ def _parser() -> argparse.ArgumentParser:
         type=_numbers,
         metavar="A1,A2,...",
         default=[0.0, 15.0, 30.0, 45.0, 60.0, 75.0],
+    )
+    sub.add_argument(
+        "--tolerance",
+        metavar="THICKNESS_M[,EPS_R_FRACTION[,LOSS_TANGENT]]",
+        help="also give the extremes of loss and phase when every layer may be off by this much "
+        "either way; a limit on eps_r or loss tangent that is left out is the uncertainty stated by the "
+        "layer's material",
     )
     sub = command("render", _render, "draw a run folder as a PNG that carries its label")
     sub.add_argument("folder", type=Path, help="folder written by 'edgecem run'")
