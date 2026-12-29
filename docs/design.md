@@ -164,7 +164,8 @@ At most 64 beams get wall maps, since each can take megabytes; a longer scan has
 so. Near fields are saved per offset of the elements along the plane, at most 64 in one plane and 512 in
 one run. A run that needs more, or a plane over 40 wavelengths wide, is refused before solving.
 
-A new run into the same folder removes the earlier `report.html`, which would show the old problem.
+A new run into the same folder removes the earlier `report.html` and the pictures that `edgecem render`
+named itself, which would show the old problem. A picture whose name someone chose stays.
 
 ## Viewer
 

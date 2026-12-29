@@ -34,7 +34,8 @@ _turn = threading.Lock()  # one solution at a time in this process, also where f
 def solver_slot(say: Callable[[str], None] | None = None) -> Iterator[None]:
     """Hold the one place for a solution, after waiting for it if it is taken.
 
-    The lock file is ``~/.cache/edgecem/solver.lock``, or in ``$EDGECEM_LOCK_DIR``. Other
+    The lock file is ``~/.cache/edgecem/solver.lock``, or in ``$EDGECEM_LOCK_DIR``, which counts from
+    the working folder if it is not absolute. Other
     variables do not move it, because servers are often started without them. Where a file
     cannot be made or locked, as in a read-only container or on some network drives, only
     solutions within one process take turns.
@@ -160,6 +161,9 @@ class JobManager:
             # may be able to write, must not be imported in place of Python's modules
             command = [sys.executable, "-P", "-m", "edgecem"]
             command += ["run", str(source), "--out", str(out), "--stop-with-parent"]
+            settings = dict(os.environ)
+            if settings.get("EDGECEM_LOCK_DIR"):  # the same folder, seen from the job's own
+                settings["EDGECEM_LOCK_DIR"] = str(Path(settings["EDGECEM_LOCK_DIR"]).absolute())
             with (folder / "out.json").open("wb") as said, (folder / "log.txt").open("wb") as log:
                 process = subprocess.Popen(
                     [*command, "--fields"] if fields else command,
@@ -167,6 +171,7 @@ class JobManager:
                     stdout=said,
                     stderr=log,
                     cwd=folder,
+                    env=settings,
                     start_new_session=True,  # so that stopping it also stops its own children
                 )
             self._jobs[name] = _Job(name, out, folder, process, time.monotonic())

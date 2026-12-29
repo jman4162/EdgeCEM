@@ -44,6 +44,9 @@ _WEAK = 1e-12  # share of the peak power density below which a field component i
 _NAME = "view.json"
 _FOLDER = "view"
 _OWN_FILES = re.compile(r"(meshes|wall)\.bin|(patterns|walls|planes)_\d+\.bin")
+_OWN_PICTURES = re.compile(
+    r"[a-z]+(_[a-z]+)?_[^_]+GHz_theta[^_]+_phi[^_]+\.png"
+)  # as render names them
 _DTYPES = ("<f4", "<f8", "<u4", "<c8")
 _LABELS: dict[str, type | tuple[type, ...]] = {
     "status": str,
@@ -107,8 +110,18 @@ class _Blob:
 
 
 def clear_view(folder: Path) -> None:
-    """Remove the view and report of an earlier run, and nothing that others wrote."""
+    """Remove the view, report and pictures of an earlier run, and nothing that others wrote.
+
+    A picture stays if someone chose its name.
+    """
     (folder / _NAME).unlink(missing_ok=True)
+    for path in folder.glob("*.png"):
+        if (
+            _OWN_PICTURES.fullmatch(path.name)
+            and path.is_file()
+            and b"tEXtSoftware\0EdgeCEM" in path.read_bytes()
+        ):
+            path.unlink()
     page = folder / "report.html"
     if page.is_file() and b'"kind":"edgecem-payload"' in page.read_bytes():
         page.unlink()
