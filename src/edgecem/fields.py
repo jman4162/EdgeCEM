@@ -21,7 +21,7 @@ from edgecem.fixed import FixedAntenna
 from edgecem.installed import InstalledResult
 from edgecem.mesh import Mesh, encloses, within
 from edgecem.radome import Radome, RadomeResult
-from edgecem.results import ComplexArray, FloatArray
+from edgecem.results import ComplexArray, FloatArray, directions
 
 # Wavelengths. Beyond this, refining a radome's mesh changes the field by under 1%; at 0.05 it
 # changed by about 30%. docs/validation.md has the numbers for antennas and platforms.
@@ -110,7 +110,8 @@ class FieldPlane:
     Elements at the same distance along the plane and the same height always get the same phase
     there, so one field per distinct ``offsets`` row is enough: a square array needs one per row
     of elements. ``basis`` has shape (n_offsets, n_b, n_a, 3), the field with those elements
-    driven by unit incident waves. The rest is as in :class:`FieldSlice`.
+    driven by unit incident waves. The rest is as in :class:`FieldSlice`. An antenna that a gimbal
+    turns has the one beam ``only_deg``, its theta and phi.
     """
 
     frequency: float
@@ -125,6 +126,7 @@ class FieldPlane:
     basis: ComplexArray
     valid: NDArray[np.bool_]
     margin: float
+    only_deg: tuple[float, float] | None = None
 
     @property
     def spacing(self) -> float:
@@ -140,6 +142,14 @@ class FieldPlane:
         """The field with the beam steered to ``theta_deg``. H is not kept and is NaN."""
         t = math.radians(theta_deg)
         path = self.offsets @ np.array([math.sin(t), math.cos(t)])
+        if self.only_deg is not None:
+            there = directions(*np.radians(self.only_deg))
+            if np.linalg.norm(directions(t, math.radians(self.phi_deg)) - there) > 1e-6:
+                raise ValueError(
+                    f"this antenna turns to theta and phi of ({self.only_deg[0]:g}, "
+                    f"{self.only_deg[1]:g}) degrees, not to ({theta_deg:g}, {self.phi_deg:g})"
+                )
+            path = 0 * path  # its phase is the one it was solved with
         weights = np.exp(-1j * wavenumber(self.frequency) * path) / math.sqrt(self.n_ports)
         e = np.tensordot(weights, self.basis, 1)[None]
         return FieldSlice(
@@ -185,7 +195,8 @@ def field_plane(
     Parameters
     ----------
     result : ArrayBehaviour
-        A solved array, with or without a radome and a platform.
+        A solved array, with or without a radome and a platform, or a
+        :class:`~edgecem.fixed.FixedAntenna` at a single gimbal position (see its ``one_beam``).
     phi_deg : float
         Azimuth of the plane's horizontal axis, and of the beams.
     limit : int
@@ -193,6 +204,14 @@ def field_plane(
     **options
         ``radome``, ``platform``, ``extent`` and ``spacing`` as for :func:`field_slice`.
     """
+    only = None
+    if isinstance(result, FixedAntenna):
+        if len(result.beams) > 1 or result.own.n_cases > 1:
+            raise ValueError(
+                "every beam of an antenna on a gimbal has a field of its own; ask for the plane of "
+                "one_beam(theta, phi), or use field_slice"
+            )
+        only = (math.degrees(result.beams[0].theta), math.degrees(result.beams[0].phi))
     grid = _Grid.build(result, phi_deg, **options)
     offsets, group = element_offsets(result.array.positions, phi_deg, limit)
     weights = np.zeros((len(group), len(offsets)))
@@ -211,6 +230,7 @@ def field_plane(
         e,
         grid.valid,
         grid.margin,
+        only,
     )
 
 

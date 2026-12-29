@@ -309,6 +309,11 @@ def cover_fixed(
     :func:`edgecem.radome.cover` leaves out. Waves that the wall sends on to itself are treated as
     there. A metal tip gets the currents of physical optics from the antenna's own field.
     """
+    if antenna.wall is not None:
+        raise ValueError(
+            "this antenna already has a radome, and waves between two radomes are not modelled; put "
+            "all layers in one wall, or start from the bare antenna"
+        )
     k, lam = wavenumber(antenna.frequency), wavelength(antenna.frequency)
     pts = np.ascontiguousarray(radome.mesh.centroids)
     nrm = np.ascontiguousarray(radome.mesh.normals)

@@ -165,10 +165,7 @@ def source_count(p: Problem, data: tuple[NearField, ...]) -> int:
     """About how many point sources stand for the antenna at one gimbal position."""
     if p.aperture is None:
         return max(len(d.points) for d in data)
-    short = wavelength(max(p.frequencies_hz))
-    a = p.aperture
-    area = a.size_x_m * (a.size_x_m if a.size_y_m is None else a.size_y_m)
-    return int(area / (SPACING * short) ** 2)
+    return _aperture(p.aperture).count(SPACING * wavelength(max(p.frequencies_hz)))
 
 
 def placement(p: Problem, data: tuple[NearField, ...]) -> Placement:

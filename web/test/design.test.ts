@@ -138,6 +138,38 @@ describe('changing the antenna', () => {
       }
     }
   });
+  it('puts a flat radome beyond a long arm, and wide enough for every beam', () => {
+    for (const [arm, scan] of [
+      [0.6, [0]],
+      [1.5, [0, 40]],
+      [0, [-30, 45]],
+      [2, [30]],
+    ] as const) {
+      const dish = { shape: 'circular' as const, size_x_m: 3 * lam, arm_m: arm * lam };
+      const design = {
+        frequencies_hz: [10e9],
+        aperture: dish,
+        scan: { theta_deg: [...scan], phi_deg: [0] },
+      };
+      const { height_m, size_x_m } = reshape(design, 'flat').radome!;
+      for (const t of scan) {
+        const [sin, cos] = [Math.sin((t * Math.PI) / 180), Math.cos((t * Math.PI) / 180)];
+        for (const rim of [-1.5 * lam, 1.5 * lam]) {
+          const [x, z] = [arm * lam * sin + rim * cos, arm * lam * cos - rim * sin];
+          expect(height_m! - z, `arm ${arm}, theta ${t}`).toBeGreaterThan(0.9 * lam);
+          const meets = x + ((height_m! - z) * sin) / cos;
+          expect(Math.abs(meets), `arm ${arm}, theta ${t}`).toBeLessThan(size_x_m! / 2);
+        }
+      }
+    }
+  });
+  it('makes no radome narrower than the planner accepts', () => {
+    const small = { shape: 'circular' as const, size_x_m: 2 * lam };
+    const design = { frequencies_hz: [9e9, 10e9], aperture: small };
+    const long = wavelength(9e9);
+    expect(reshape(design, 'dome').radome!.radius_m! / long).toBeGreaterThanOrEqual(2.2);
+    expect(reshape(design, 'ogive').radome!.radius_m! / long).toBeGreaterThanOrEqual(1.8);
+  });
 });
 
 describe('using a design elsewhere', () => {

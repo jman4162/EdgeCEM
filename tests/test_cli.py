@@ -6,9 +6,10 @@ import sys
 
 import pytest
 
-from edgecem import planner
+from edgecem import planner, tools
 from edgecem.bundle import load_view
 from edgecem.cli import main
+from edgecem.interop import nearfield
 from edgecem.tools import EXAMPLE, EXAMPLE_APERTURE
 from near_field_file import write_dish
 
@@ -253,6 +254,25 @@ def test_a_wrong_near_field_is_bad_input_and_writes_nothing(capsys, tmp_path, ch
     assert code == 2
     assert message in reply["error"], reply
     assert not (tmp_path / "copy.csv").exists()
+
+
+def test_a_near_field_too_large_to_read_back_is_not_written(capsys, tmp_path, monkeypatch):
+    source = write_dish(tmp_path / "dish.csv")
+    fields = nearfield.read_csv(source)
+    monkeypatch.setattr(tools, "read_csv", lambda _: fields)
+    monkeypatch.setattr(nearfield, "MAX_ROWS", len(fields[0].points) - 1)
+    code, reply, _ = run(capsys, "nearfield", source, "--out", tmp_path / "copy.csv")
+    assert code == 2
+    assert "rows" in reply["error"]
+    assert not (tmp_path / "copy.csv").exists()
+
+
+def test_a_near_field_with_more_samples_than_a_plan_takes_says_so(capsys, tmp_path, monkeypatch):
+    source = write_dish(tmp_path / "dish.csv")
+    monkeypatch.setattr(planner, "MAX_MESH_TRIANGLES", 100)
+    code, reply, _ = run(capsys, "nearfield", source)
+    assert (code, reply["status"]) == (4, "suspect")
+    assert "samples at one frequency" in reply["warnings"][0]
 
 
 def test_near_fields_of_other_kinds_or_none_are_bad_input(capsys, tmp_path):

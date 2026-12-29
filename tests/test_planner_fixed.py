@@ -3,6 +3,7 @@
 import copy
 import json
 import re
+import time
 import tracemalloc
 from dataclasses import replace
 
@@ -249,6 +250,24 @@ def test_the_neighbours_of_those_limits_are_accepted(radome):
 def test_a_dish_too_large_to_sample_is_refused_early():
     text = objections(dish(None, aperture={"size_x_m": 60 * L}))
     assert "point sources, above the limit" in text
+
+
+def test_a_long_thin_panel_is_refused_before_it_is_sampled():
+    """Its area is small, but its samples lie close together along the whole side."""
+    thin = {"shape": "rectangular", "size_x_m": 1e-4, "size_y_m": 1000.0}
+    tracemalloc.start()
+    text = objections(dish(None, aperture=thin))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert "point sources, above the limit" in text
+    assert peak < 1e7
+
+
+def test_a_long_thin_panel_that_can_be_sampled_is_planned_in_seconds():
+    thin = {"shape": "rectangular", "size_x_m": 0.1 * L, "size_y_m": 2000 * L}
+    start = time.perf_counter()
+    assert "the model was checked down to 2" in objections(dish(None, aperture=thin))
+    assert time.perf_counter() - start < 20
 
 
 def test_a_near_field_that_does_not_tell_its_convention_is_refused(tmp_path):

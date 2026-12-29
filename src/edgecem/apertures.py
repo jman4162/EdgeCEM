@@ -23,6 +23,7 @@ from edgecem.primitives import plate, revolve
 from edgecem.results import ComplexArray, FloatArray
 from edgecem.sources import PointSources
 
+_LONGEST_RULE = 500  # nodes in one Gauss-Legendre rule
 SPACING = 0.125  # wavelengths between sources; the field holds to 2% from 1.5 times that distance
 
 
@@ -97,6 +98,12 @@ class Aperture:
         ]
         return np.column_stack([xx, yy]), np.outer(dx, dy).ravel(), along[0] * along[1]
 
+    def count(self, spacing: float) -> int:
+        """How many points :meth:`samples` gives: exact for a rectangle, up to a third more for a circle."""
+        if self.shape == "circular":
+            return int((self.size_x / spacing) ** 2)
+        return 4 * _nodes(self.size_x / 2, spacing) * _nodes(self.size_y / 2, spacing)
+
     def outline(self, max_edge: float) -> Mesh:
         """The flat shape itself, for pictures and distances."""
         if self.shape == "circular":
@@ -134,10 +141,23 @@ DIFFERENCE_X: ComplexArray = np.array([0.5, -0.5, -0.5, 0.5], dtype=complex)
 DIFFERENCE_Y: ComplexArray = np.array([0.5, 0.5, -0.5, -0.5], dtype=complex)
 
 
+def _nodes(length: float, spacing: float) -> int:
+    """How many points :func:`_gauss` gives."""
+    n = max(2, int(np.ceil(length / spacing)))
+    pieces = -(-n // _LONGEST_RULE)
+    return pieces * -(-n // pieces)
+
+
 def _gauss(length: float, spacing: float) -> tuple[FloatArray, FloatArray]:
-    """Gauss-Legendre points and weights on (0, length), about ``spacing`` apart."""
-    x, w = np.polynomial.legendre.leggauss(max(2, int(np.ceil(length / spacing))))
-    return length * (x + 1) / 2, length * w / 2
+    """Gauss-Legendre points and weights on (0, length), about ``spacing`` apart.
+
+    A long side is cut into equal pieces, because finding n nodes takes a matrix of n by n.
+    """
+    n = _nodes(length, spacing)
+    pieces = -(-n // _LONGEST_RULE)
+    x, w = np.polynomial.legendre.leggauss(n // pieces)
+    at = (np.arange(pieces)[:, None] + (x + 1) / 2).ravel()
+    return length * at / pieces, np.tile(length * w / 2 / pieces, pieces)
 
 
 def _mirrored(x: FloatArray, w: FloatArray) -> tuple[FloatArray, FloatArray]:

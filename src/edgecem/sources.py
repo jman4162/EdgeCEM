@@ -151,7 +151,9 @@ class PointSources:
             return out
 
         half = 0.5 * power(np.zeros(1))[0]
-        extent = k * float(np.linalg.norm(np.ptp(self.points, axis=0)))
+        # only how the sources lie within this plane sets how fast the pattern changes in it
+        within = self.points @ np.column_stack([centre, across])
+        extent = k * float(np.linalg.norm(np.ptp(within, axis=0)))
         angles = np.linspace(0, np.pi / 2, 1 + max(180, math.ceil(4 * extent)))
         width = 0.0
         for side in (1, -1):

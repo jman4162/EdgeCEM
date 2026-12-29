@@ -150,13 +150,19 @@ def near_field(
     fields = read_csv(source) if kind == ".csv" else read_hfss(source)
     rows = [_field_facts(d) for d in fields]
     reply: dict[str, Any] = {"status": "ok", "frequencies": rows}
+    warnings = []
     if any(r["convention_unclear"] for r in rows):
-        reply["status"] = "suspect"
-        text = (
+        warnings.append(
             "the samples do not tell whether their phases are for exp(+j omega t), so a problem "
             "that names them is refused; give finer samples or a surface closer to the antenna"
         )
-        reply["warnings"] = [text]
+    if (most := max(r["samples"] for r in rows)) > planner.MAX_MESH_TRIANGLES:
+        warnings.append(
+            f"there are {most:,} samples at one frequency, and a problem that names more than "
+            f"{planner.MAX_MESH_TRIANGLES:,} is refused; give coarser samples"
+        )
+    if warnings:
+        reply |= {"status": "suspect", "warnings": warnings}
     if out is not None:
         reply["file"] = str(write_csv(out, fields, f"from {source.name}"))
     return reply

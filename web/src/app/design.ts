@@ -154,18 +154,22 @@ export function swap(problem: Problem, kind: Antenna): Problem {
 /** A radome with room for an antenna that a gimbal turns as far as the beams of the design ask. */
 function around(problem: Problem, shape: Radome['shape'], layers: Layer[]): Radome {
   const lam = wavelength(Math.max(...problem.frequencies_hz));
+  // the planner has least radii for its wall model, in the longest wavelengths
+  const least = (n: number): number => up(n * wavelength(Math.min(...problem.frequencies_hz)));
   const { aperture, near_field } = problem;
   const half = aperture
     ? aperture.shape === 'circular'
       ? aperture.size_x_m / 2
       : Math.hypot(aperture.size_x_m, aperture.size_y_m ?? aperture.size_x_m) / 2
     : 1.5 * lam; // the size of an imported antenna is in its file
-  const reach = Math.hypot(half, aperture?.arm_m ?? near_field?.arm_m ?? 0);
-  const turned = Math.max(...(problem.scan?.theta_deg ?? [0]).map(Math.abs));
+  const arm = aperture?.arm_m ?? near_field?.arm_m ?? 0;
+  const reach = Math.hypot(half, arm);
+  const turns = (problem.scan?.theta_deg ?? [0]).map(Math.abs);
+  const turned = Math.max(...turns);
   const [sin, cos] = [Math.sin((turned * Math.PI) / 180), Math.cos((turned * Math.PI) / 180)];
   const low = reach * sin; // how far its rim dips below the middle
   if (shape === 'dome') {
-    const radius = round(reach + lam);
+    const radius = Math.max(round(reach + lam), least(2.2));
     // the ray from the lowest point of the rim still has to meet the wall
     const meets = Math.sqrt(radius ** 2 - reach ** 2) * cos - low;
     const beyond = (Math.asin(Math.max(0, -meets) / radius) * 180) / Math.PI;
@@ -173,14 +177,19 @@ function around(problem: Problem, shape: Radome['shape'], layers: Layer[]): Rado
   }
   if (shape === 'ogive') {
     // twice as long as its radius, so its side bends with 2.5 radii around a point behind the axis
-    let radius = round(reach + lam);
+    let radius = Math.max(round(reach + lam), least(1.8));
     while (2.5 * radius - Math.hypot(1.5 * radius, low) < reach + 0.8 * lam) {
       radius = round(1.05 * radius + 1e-4);
     }
     return { shape, layers, radius_m: radius, length_m: 2 * radius, offset_z_m: -round(low) };
   }
-  const height = round(low + lam);
-  const size = round(2 * (reach * cos + (height + low) * (sin / cos) + lam));
+  const at = turns.map((t) => [Math.sin((t * Math.PI) / 180), Math.cos((t * Math.PI) / 180)]);
+  const height = round(Math.max(...at.map(([s = 0, c = 1]) => arm * c + half * s)) + lam);
+  // where the ray from the lower side of the antenna meets the wall
+  const far = at.map(
+    ([s = 0, c = 1]) => arm * s + half * c + ((height - arm * c + half * s) * s) / c,
+  );
+  const size = round(2 * (Math.max(...far) + lam));
   return { shape, layers, height_m: height, size_x_m: size, size_y_m: size };
 }
 
@@ -234,6 +243,7 @@ export function replatform(problem: Problem, shape: Platform['shape'] | 'none'):
 }
 
 const round = (m: number): number => +(Math.round(m * 1e4) / 1e4).toFixed(4); // 0.1 mm
+const up = (m: number): number => +(Math.ceil(m * 1e4) / 1e4).toFixed(4);
 export const tidy = (x: Layer): Layer => ({
   ...x,
   thickness_m: +(Math.round(x.thickness_m * 1e5) / 1e5).toFixed(5), // 0.01 mm

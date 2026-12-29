@@ -1,5 +1,6 @@
 """Apertures on a gimbal, bare and behind radomes, against exact and full-wave answers."""
 
+import tracemalloc
 from dataclasses import replace
 
 import numpy as np
@@ -10,6 +11,7 @@ from dish_walls import beam_error
 from edgecem.apertures import SUM, Aperture
 from edgecem.array import FiniteArray
 from edgecem.constants import C0, ETA0, wavenumber
+from edgecem.fields import field_plane, field_slice
 from edgecem.fixed import aperture_antenna, boresight_error, cover_fixed
 from edgecem.layers import Layer, LayerStack
 from edgecem.primitives import strip_dipole
@@ -160,3 +162,42 @@ def test_one_thread_gives_the_same_field():
         np.testing.assert_allclose(a, b, rtol=1e-13)
     a, b = source.radiated_power(k), source.radiated_power(k, alone=True)
     np.testing.assert_allclose(a, b, rtol=1e-13)
+
+
+def test_a_plane_through_an_antenna_on_a_gimbal_holds_its_one_beam():
+    """Every position has its own field, so a plane cannot steer from one to another."""
+    a = aperture_antenna(DISH, F, [(0.0, 0.0), (np.radians(40), 0.0)], arm=0.3)
+    with pytest.raises(ValueError, match="one_beam"):
+        field_plane(a)
+    one = a.one_beam(np.radians(40), 0.0)
+    window = {"extent": (-3, 3, -1, 3), "spacing": 0.15}
+    plane, want = field_plane(one, **window), field_slice(one, [(40, 0)], **window)
+    np.testing.assert_allclose(plane.beam(40).e, want.e, rtol=1e-9, atol=1e-9)
+    for theta in (0, 12, -40):
+        with pytest.raises(ValueError, match="turns to theta"):
+            plane.beam(theta)
+    behind = field_plane(one, 180, **window)  # the same plane seen from its other side
+    np.testing.assert_allclose(
+        behind.beam(-40).e, field_slice(one, [(-40, 180)], 180, **window).e, rtol=1e-9, atol=1e-9
+    )
+
+
+def test_a_second_radome_is_refused_and_not_put_in_place_of_the_first():
+    once = cover_fixed(aperture_antenna(DISH, F), Radome.dome(SKIN, 2.6, 0.2))
+    with pytest.raises(ValueError, match="already has a radome"):
+        cover_fixed(once, Radome.dome(SKIN, 3.4, 0.2))
+
+
+def test_long_apertures_are_sampled_in_pieces():
+    """All the nodes of one rule for a long side would fill the memory."""
+    tracemalloc.start()
+    strip = Aperture.rectangular(1500.0, 2.0)
+    xy, area, field = strip.samples(0.125)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert len(xy) == strip.count(0.125) == 12_000 * 16
+    assert peak < 1e8
+    assert area.sum() == pytest.approx(3000, rel=1e-12)
+    assert area @ (np.cos(0.01 * xy[:, 0]) * field) == pytest.approx(
+        2 * 2 * np.sin(0.01 * 750) / 0.01, rel=1e-10
+    )

@@ -46,7 +46,7 @@ COLUMNS = (
 INSIDE_LIMIT = 0.05  # field left inside, as a share of the field on the surface
 CLEAR = 2.0  # how much more the opposite time convention must leave inside to be ruled out
 _POWER_LIMIT = 0.05  # difference between power through the surface and power radiated
-_MAX_ROWS = 400_000
+MAX_ROWS = 400_000  # in one file, over all frequencies
 _CHECKED: dict[str, dict[str, float]] = {}  # the last few answers of NearField.check
 _LENGTHS = {
     "m": 1.0, "meter": 1.0, "cm": 1e-2, "mm": 1e-3, "um": 1e-6, "nm": 1e-9,
@@ -293,8 +293,8 @@ def read_csv(path: str | Path) -> list[NearField]:
             if len(row) != 20:
                 raise ValueError(f"{path.name} line {number} has {len(row)} values, not 20")
             rows.append(row)
-            if len(rows) > _MAX_ROWS:
-                raise ValueError(f"{path.name} has more than {_MAX_ROWS:,} rows")
+            if len(rows) > MAX_ROWS:
+                raise ValueError(f"{path.name} has more than {MAX_ROWS:,} rows")
     if not rows:
         raise ValueError(f"{path.name} has no rows")
     table = np.array(rows)
@@ -309,15 +309,23 @@ def read_csv(path: str | Path) -> list[NearField]:
 def write_csv(path: str | Path, data: NearField | Iterable[NearField], comment: str = "") -> Path:
     """Write one or more frequencies in the format that :func:`read_csv` reads.
 
-    A file of that name is replaced only once the new one is complete.
+    A file of that name is replaced only once the new one is complete. More than ``MAX_ROWS`` rows are
+    refused, because :func:`read_csv` would refuse them.
     """
     path = Path(path)
+    data = [data] if isinstance(data, NearField) else list(data)
+    rows = sum(len(d.points) for d in data)
+    if rows > MAX_ROWS:
+        raise ValueError(
+            f"{path.name} would have {rows:,} rows and a problem can name a file of up to {MAX_ROWS:,}; "
+            "write fewer frequencies or coarser samples"
+        )
     unfinished = path.with_name(f".{path.name}.{os.getpid()}")
     try:
         with unfinished.open("w", encoding="ascii", errors="replace") as out:
             out.writelines(f"# {line}\n" for line in comment.splitlines())
             out.write("# peak phasors, exp(+j omega t), SI units\n" + COLUMNS + "\n")
-            for d in [data] if isinstance(data, NearField) else data:
+            for d in data:
                 parts = [np.stack([v.real, v.imag], axis=2).reshape(len(v), 6) for v in (d.e, d.h)]
                 first = np.full((len(d.points), 1), d.frequency)
                 table = np.hstack([first, d.points, d.normals, d.area[:, None], *parts])
