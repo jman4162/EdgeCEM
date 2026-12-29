@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 from edgecem import planner
-from edgecem.bundle import load_view, write_view
+from edgecem.bundle import load_view, plane_beam, write_view
 from edgecem.constants import C0
+from edgecem.fields import field_slice
 from edgecem.results import db10
 
 LAM = C0 / 10e9
@@ -82,12 +83,42 @@ def test_wall_maps_and_fields_cover_every_beam(saved):
     assert all(
         len(w["loss_db"]) == view["meshes"]["radome"]["triangles"].shape[0] for w in at["wall_maps"]
     )
-    assert {(s["theta_deg"], s["phi_deg"], s["case"]) for s in at["slices"]} == {
-        (*b, case) for b in beams for case in ("covered", "bare")
-    }
-    s = at["slices"][0]
-    assert np.isnan(s["wave"]).any()
-    np.testing.assert_array_equal(np.isnan(s["wave"]), np.isnan(s["magnitude"]))
+    assert [(p["phi_deg"], p["case"]) for p in at["planes"]] == [
+        (0, "covered"),
+        (0, "bare"),
+        (90, "covered"),
+        (90, "bare"),
+    ]
+
+
+def test_planes_add_up_to_the_field_of_a_beam_nobody_scanned(saved, outcome):
+    at = load_view(saved)["frequencies"][0]
+    results = {"covered": outcome.results[0], "bare": outcome.without_radome[0]}
+    for plane in at["planes"]:
+        got = plane_beam(plane, at["frequency_hz"], -13.0)
+        want = field_slice(
+            results[plane["case"]],
+            [(-13.0, plane["phi_deg"])],
+            plane["phi_deg"],
+            extent=got.extent,
+            spacing=got.spacing,
+        )
+        np.testing.assert_array_equal(got.valid, want.valid)
+        top = np.nanmax(np.abs(want.e))
+        np.testing.assert_allclose(got.e, want.e, atol=2e-6 * top, rtol=0)
+
+
+def test_the_wall_is_mapped_over_angle_and_frequency(saved, outcome):
+    wall = load_view(saved)["wall"]
+    stack = outcome.plan.geometry.radome.stack
+    i = int(np.argmin(abs(wall["frequency_hz"] - 10e9)))
+    f = wall["frequency_hz"][i]
+    want = stack.transmission_loss_db(f, np.cos(np.radians([0.0, 60.0])))
+    got = np.array([[wall[k][i, a] for a in (0, 60)] for k in ("loss_te_db", "loss_tm_db")])
+    np.testing.assert_allclose(got, np.reshape(want, got.shape), atol=1e-5)
+    assert wall["frequency_hz"][0] == pytest.approx(6e9)
+    layers = load_view(saved)["meshes"]["radome"]["layers"]
+    assert [x["eps_r"] for x in layers] == [4.0, 1.1, 4.0]
 
 
 def test_rerun_without_fields_leaves_no_old_ones(outcome, tmp_path):
@@ -97,10 +128,10 @@ def test_rerun_without_fields_leaves_no_old_ones(outcome, tmp_path):
     keep.write_text("mine")
     write_view(tmp_path, outcome)
     after = {p.name for p in (tmp_path / "view").iterdir()}
-    assert any("slice" in n for n in before)
-    assert not any("slice" in n for n in after)
+    assert any("planes" in n for n in before)
+    assert not any("planes" in n for n in after)
     assert keep.read_text() == "mine"  # only files this package wrote are replaced
-    assert load_view(tmp_path)["frequencies"][0]["slices"] == []
+    assert load_view(tmp_path)["frequencies"][0]["planes"] == []
 
 
 def test_write_results_drops_the_view_of_an_older_run(outcome, tmp_path):
@@ -184,20 +215,41 @@ def test_summary_records_the_software_and_the_problem(outcome):
 
 
 def test_with_and_without_the_radome_share_their_samples(saved):
-    slices = load_view(saved)["frequencies"][0]["slices"]
-    covered, bare = (s for s in slices if (s["theta_deg"], s["phi_deg"]) == (25, 90))
+    covered, bare = load_view(saved)["frequencies"][0]["planes"][:2]
     for axis in ("a", "b"):
         np.testing.assert_allclose(covered[axis], bare[axis], atol=1e-12)
     # nothing is hidden where the radome was once it is taken away
-    assert np.isfinite(bare["magnitude"]).sum() > np.isfinite(covered["magnitude"]).sum()
+    shown = [int(np.isfinite(p["basis"][0, 0]).sum()) for p in (covered, bare)]
+    assert shown[1] > shown[0]
 
 
-def test_fields_for_too_many_beams_are_refused_before_solving():
-    wide = {**PROBLEM, "scan": {"theta_deg": list(range(65)), "phi_deg": [0]}}
+def test_planes_that_need_too_many_fields_are_refused_before_solving():
+    array = PROBLEM["array"] | {"nx": 9, "ny": 9}
+    skew = {**PROBLEM, "array": array, "scan": {"theta_deg": [0], "phi_deg": [30]}}
+    del skew["radome"]
     said = []
-    with pytest.raises(ValueError, match="at most 64 beams"):
-        planner.run(wide, progress=said.append, fields=True)
+    with pytest.raises(ValueError, match="81 different offsets"):
+        planner.run(skew, progress=said.append, fields=True)
     assert said == []
+
+
+def test_the_limit_on_near_fields_covers_all_planes_together():
+    array = PROBLEM["array"] | {"nx": 6, "ny": 6}
+    turns = {**PROBLEM, "array": array, "scan": {"theta_deg": [0], "phi_deg": [*range(0, 90, 5)]}}
+    del turns["radome"]
+    said = []
+    with pytest.raises(ValueError, match="the limit is 512; scan fewer phi planes"):
+        planner.run(turns, progress=said.append, fields=True)
+    assert said == []
+
+
+def test_a_new_run_removes_the_report_of_the_old_one(outcome, tmp_path):
+    (tmp_path / "report.html").write_text('<script>{"kind":"edgecem-payload"}</script>')
+    planner.write_run(tmp_path, outcome)
+    assert not (tmp_path / "report.html").exists()
+    (tmp_path / "report.html").write_text("written by someone else")
+    planner.write_run(tmp_path, outcome)
+    assert (tmp_path / "report.html").exists()
 
 
 def test_a_long_scan_says_it_has_no_wall_maps(outcome, tmp_path):
@@ -238,20 +290,6 @@ def test_fields_too_wide_to_show_are_refused_before_solving():
     with pytest.raises(ValueError, match=r"wavelengths across.*near fields"):
         planner.run(row, progress=said.append, fields=True)
     assert said == []
-
-
-def test_with_and_without_the_radome_show_the_same_component(tmp_path):
-    """Near phi 45 both components are about as strong, and the wall changes which one wins."""
-    both = {}
-    for phi in range(30, 61, 6):
-        skew = {**PROBLEM, "scan": {"theta_deg": [0], "phi_deg": [phi]}}
-        skew["radome"] = PROBLEM["radome"] | {
-            "layers": [{"thickness_m": 0.05 * LAM, "eps_r": 3.0, "loss_tangent": 0.01}]
-        }
-        planner.run(skew, tmp_path, fields=True)
-        pair = load_view(tmp_path)["frequencies"][0]["slices"]
-        both[phi] = [s["polarization"] for s in pair]
-    assert {tuple(x) for x in both.values()} == {("across plane",) * 2, ("in plane",) * 2}
 
 
 def test_a_label_stays_short_enough_to_draw(outcome):

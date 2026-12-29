@@ -11,6 +11,9 @@
 - Pictures of a run (`edgecem.render`) that carry its status and expected error.
 - MCP tools to start, follow and cancel a run in the background and to draw it. The four earlier tools
   take the same input; `edgecem_run` now also takes turns with the `edgecem` command and other servers.
+- `edgecem report` writes a run as one HTML file that opens offline: the wave, pattern, wall, scan and
+  evidence, with live steering. The MCP tool `edgecem_report` does the same.
+- `edgecem explore` writes a page of 48 radomes solved in advance, for people new to radomes.
 - `summary.json` records package versions and a hash of the problem. Numbers that are not finite are
   written as null, which JSON allows, instead of NaN.
 

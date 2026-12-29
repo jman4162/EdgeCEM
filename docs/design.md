@@ -107,9 +107,36 @@ refuses a view without them, one whose `summary.json` is from another run, and o
 outside its folder. A viewer needs no solver: it adds up ports with the steering weights given under
 `convention`.
 
-At most 64 beams get wall maps and near fields, since each can take megabytes. Asking for near fields
-of more, or in a plane over 40 wavelengths wide, is refused before solving; wall maps are left out,
-and the view says so.
+At most 64 beams get wall maps, since each can take megabytes; a longer scan has none, and the view says
+so. Near fields are saved per offset of the elements along the plane, at most 64 in one plane and 512 in
+one run. A run that needs more, or a plane over 40 wavelengths wide, is refused before solving.
+
+A new run into the same folder removes the earlier `report.html`, which would show the old problem.
+
+## Viewer
+
+`web/` holds one page in TypeScript, React and three.js. `pnpm build` packs it into a single HTML file,
+which the wheel carries as `edgecem/web/viewer.html`; users need no Node. `edgecem.report` places the data
+of a run inside a copy of that page.
+
+- The page has no solver. It multiplies saved fields per element by steering weights and adds them up, as
+  `edgecem.render` does. `web/test/` compares the two to 1e-5 of the peak.
+- Labels come first: the page refuses a result without status, label, expected error and failed checks,
+  and shows the label above every view. There is no way to hide it.
+- Any beam can be steered to, but the planner checked only the scanned angles. Outside them the page and
+  `edgecem render` say that nobody checked this beam, and mark it like a suspect result.
+- The page leaves out the paths of the files a run wrote and the folder of an imported platform.
+- Cells without a trustworthy field have no value in the file, so the page cannot draw one.
+- Near fields and the patterns over the whole sphere are rounded to 16 bits. The cuts, from which gains
+  are read, are exact.
+- A content security policy forbids the page to load or send anything and to run any script but its own.
+  Data is escaped so that text in a problem file cannot become markup.
+
+`scripts/build_gallery.py` solves the radomes of the Explore part with `cover` and writes
+`edgecem/web/gallery.json`, which is kept in git. It calls `cover` directly because the planner refuses
+walls that reflect strongly. Those designs carry the planner's reason, the status `suspect`, and an error of
+1.5 dB, the most measured for a quarter-wave shell rounded up. Run it again after a change to the radome model;
+`--check` solves two of the designs and compares.
 
 ## Background runs
 

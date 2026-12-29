@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -98,6 +99,117 @@ class FieldSlice:
         return out
 
 
+@dataclass(frozen=True)
+class FieldPlane:
+    """E on a plane for every beam steered within that plane.
+
+    Elements at the same distance along the plane and the same height always get the same phase
+    there, so one field per distinct ``offsets`` row is enough: a square array needs one per row
+    of elements. ``basis`` has shape (n_offsets, n_b, n_a, 3), the field with those elements
+    driven by unit incident waves. The rest is as in :class:`FieldSlice`.
+    """
+
+    frequency: float
+    phi_deg: float
+    origin: FloatArray
+    u: FloatArray
+    v: FloatArray
+    a: FloatArray
+    b: FloatArray
+    offsets: FloatArray
+    n_ports: int
+    basis: ComplexArray
+    valid: NDArray[np.bool_]
+    margin: float
+
+    @property
+    def spacing(self) -> float:
+        """Distance between samples along both axes, in metres."""
+        return float((self.a[-1] - self.a[0]) / (len(self.a) - 1))
+
+    @property
+    def extent(self) -> tuple[float, float, float, float]:
+        """``(a_min, a_max, b_min, b_max)`` in metres."""
+        return float(self.a[0]), float(self.a[-1]), float(self.b[0]), float(self.b[-1])
+
+    def beam(self, theta_deg: float) -> FieldSlice:
+        """The field with the beam steered to ``theta_deg``. H is not kept and is NaN."""
+        t = math.radians(theta_deg)
+        path = self.offsets @ np.array([math.sin(t), math.cos(t)])
+        weights = np.exp(-1j * wavenumber(self.frequency) * path) / math.sqrt(self.n_ports)
+        e = np.tensordot(weights, self.basis, 1)[None]
+        return FieldSlice(
+            self.frequency,
+            self.phi_deg,
+            self.origin,
+            self.u,
+            self.v,
+            self.a,
+            self.b,
+            ((float(theta_deg), self.phi_deg),),
+            e,
+            np.full_like(e, np.nan),
+            self.valid,
+            self.margin,
+        )
+
+
+def element_offsets(
+    positions: FloatArray, phi_deg: float, limit: int = 64
+) -> tuple[FloatArray, NDArray[np.int64]]:
+    """Distinct (distance along the plane ``phi_deg``, height) of elements, and which each has."""
+    phi = math.radians(phi_deg)
+    along = np.stack([positions[:, :2] @ [math.cos(phi), math.sin(phi)], positions[:, 2]], axis=1)
+    size = max(float(np.ptp(positions, axis=0).max()), 1e-9)
+    # positions that differ by rounding only belong together
+    _, first, group = np.unique(
+        np.round(along / (1e-6 * size)), axis=0, return_index=True, return_inverse=True
+    )
+    if len(first) > limit:
+        raise ValueError(
+            f"the elements have {len(first)} different offsets along phi {phi_deg:g}, and near "
+            f"fields are computed for at most {limit}; choose a plane along the rows of the array"
+        )
+    return along[first], group.ravel().astype(np.int64)
+
+
+def field_plane(
+    result: ArrayBehaviour, phi_deg: float = 0.0, *, limit: int = 64, **options: Any
+) -> FieldPlane:
+    """Fields from which every beam steered within the plane ``phi_deg`` can be added up.
+
+    Parameters
+    ----------
+    result : ArrayBehaviour
+        A solved array, with or without a radome and a platform.
+    phi_deg : float
+        Azimuth of the plane's horizontal axis, and of the beams.
+    limit : int
+        Most fields to compute. Each costs about half as much as one beam alone.
+    **options
+        ``radome``, ``platform``, ``extent`` and ``spacing`` as for :func:`field_slice`.
+    """
+    grid = _Grid.build(result, phi_deg, **options)
+    offsets, group = element_offsets(result.array.positions, phi_deg, limit)
+    weights = np.zeros((len(group), len(offsets)))
+    weights[np.arange(len(group)), group] = 1.0
+    e, _ = grid.evaluate(result, weights)
+    return FieldPlane(
+        result.frequency,
+        float(phi_deg),
+        np.zeros(3),
+        grid.u,
+        grid.v,
+        grid.a,
+        grid.b,
+        offsets,
+        len(group),
+        e,
+        grid.valid,
+        grid.margin,
+    )
+
+
 def field_slice(
     result: ArrayBehaviour,
     beams_deg: Sequence[tuple[float, float]],
@@ -132,51 +244,89 @@ def field_slice(
         raise ValueError("name at least one beam")
     if not all(math.isfinite(t) and abs(t) <= 90 and math.isfinite(p) for t, p in beams):
         raise ValueError("beam theta must lie within 90 degrees and phi must be finite")
-    lam = wavelength(result.frequency)
-    shapes = _surroundings(result, radome, platform)
-    check_solids(shapes.solids)
-    phi = math.radians(phi_deg)
-    u, v = np.array([math.cos(phi), math.sin(phi), 0.0]), np.array([0.0, 0.0, 1.0])
-    if extent is None:
-        extent = default_extent(shapes.framed, result.frequency, phi_deg)
-    a, b = _samples(lam, extent, spacing)
-    aa, bb = np.meshgrid(a, b)
-    points = aa.ravel()[:, None] * u + bb.ravel()[:, None] * v
-
-    hidden = np.zeros(len(points), dtype=bool)
-    margin = FIELD_MARGIN * lam
-    for mesh, half_wall in shapes.surfaces:
-        reach = max(FIELD_MARGIN * lam, _typical_edge(mesh), half_wall)
-        margin = max(margin, reach)
-        hidden |= within(mesh, points, reach)
-    for body in shapes.solids:
-        low, high = body.corners.min(axis=(0, 1)), body.corners.max(axis=(0, 1))
-        near = np.flatnonzero(~hidden & np.all((points >= low) & (points <= high), axis=1))
-        hidden[near] = encloses(body, points[near])
-
+    grid = _Grid.build(
+        result, phi_deg, radome=radome, platform=platform, extent=extent, spacing=spacing
+    )
     weights = np.stack(
         [result.steering_weights(math.radians(t), math.radians(p)) for t, p in beams], axis=1
     )
-    e = np.full((len(points), 3, len(beams)), np.nan + 0j, dtype=complex)
-    h = e.copy()
-    if not hidden.all():
-        source = result.sources().combine(weights)
-        e[~hidden], h[~hidden] = source.fields(wavenumber(result.frequency), points[~hidden])
-    shape = (len(b), len(a), 3, len(beams))
+    e, h = grid.evaluate(result, weights)
     return FieldSlice(
         result.frequency,
         float(phi_deg),
         np.zeros(3),
-        u,
-        v,
-        a,
-        b,
+        grid.u,
+        grid.v,
+        grid.a,
+        grid.b,
         beams,
-        np.moveaxis(e.reshape(shape), 3, 0),
-        np.moveaxis(h.reshape(shape), 3, 0),
-        ~hidden.reshape(shape[:2]),
-        margin,
+        e,
+        h,
+        grid.valid,
+        grid.margin,
     )
+
+
+@dataclass(frozen=True)
+class _Grid:
+    """Sample points on a plane, and which of them have a trustworthy field."""
+
+    u: FloatArray
+    v: FloatArray
+    a: FloatArray
+    b: FloatArray
+    valid: NDArray[np.bool_]
+    margin: float
+
+    @classmethod
+    def build(
+        cls,
+        result: ArrayBehaviour,
+        phi_deg: float,
+        radome: Radome | None = None,
+        platform: Mesh | None = None,
+        extent: tuple[float, float, float, float] | None = None,
+        spacing: float | None = None,
+    ) -> _Grid:
+        lam = wavelength(result.frequency)
+        shapes = _surroundings(result, radome, platform)
+        check_solids(shapes.solids)
+        phi = math.radians(phi_deg)
+        u, v = np.array([math.cos(phi), math.sin(phi), 0.0]), np.array([0.0, 0.0, 1.0])
+        if extent is None:
+            extent = default_extent(shapes.framed, result.frequency, phi_deg)
+        a, b = _samples(lam, extent, spacing)
+        points = cls._points(u, v, a, b)
+        hidden = np.zeros(len(points), dtype=bool)
+        margin = FIELD_MARGIN * lam
+        for mesh, half_wall in shapes.surfaces:
+            reach = max(FIELD_MARGIN * lam, _typical_edge(mesh), half_wall)
+            margin = max(margin, reach)
+            hidden |= within(mesh, points, reach)
+        for body in shapes.solids:
+            low, high = body.corners.min(axis=(0, 1)), body.corners.max(axis=(0, 1))
+            near = np.flatnonzero(~hidden & np.all((points >= low) & (points <= high), axis=1))
+            hidden[near] = encloses(body, points[near])
+        return cls(u, v, a, b, ~hidden.reshape(len(b), len(a)), margin)
+
+    @staticmethod
+    def _points(u: FloatArray, v: FloatArray, a: FloatArray, b: FloatArray) -> FloatArray:
+        aa, bb = np.meshgrid(a, b)
+        out: FloatArray = aa.ravel()[:, None] * u + bb.ravel()[:, None] * v
+        return out
+
+    def evaluate(
+        self, result: ArrayBehaviour, weights: NDArray[Any]
+    ) -> tuple[ComplexArray, ComplexArray]:
+        """E and H for each column of port weights, shape (n_columns, n_b, n_a, 3)."""
+        points, shown = self._points(self.u, self.v, self.a, self.b), self.valid.ravel()
+        e = np.full((len(points), 3, weights.shape[1]), np.nan + 0j, dtype=complex)
+        h = e.copy()
+        if shown.any():
+            source = result.sources().combine(weights)
+            e[shown], h[shown] = source.fields(wavenumber(result.frequency), points[shown])
+        shape = (len(self.b), len(self.a), 3, weights.shape[1])
+        return np.moveaxis(e.reshape(shape), 3, 0), np.moveaxis(h.reshape(shape), 3, 0)
 
 
 @dataclass(frozen=True)

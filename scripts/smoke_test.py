@@ -21,7 +21,9 @@ outcome = run(
             "radius_m": 2 * lam,
             "layers": [{"thickness_m": 0.02 * lam, "eps_r": 2.5}],
         },
-    }
+    },
+    out_dir="smoke-run",
+    fields=True,
 )
 gain = outcome.summary["results"][0]["scans"][0]["scan"][0]["realized_gain_dbi"]
 assert outcome.status == "ok", outcome.summary["failed_checks"]

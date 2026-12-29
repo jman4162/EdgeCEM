@@ -61,7 +61,7 @@ def test_a_job_finishes_with_its_summary_and_files(jobs, tmp_path):
     assert done["state"] == "finished"
     assert done["result"]["status"] == "ok"
     assert done["elapsed_s"] > 0
-    assert load_view(tmp_path / "a")["frequencies"][0]["slices"]
+    assert load_view(tmp_path / "a")["frequencies"][0]["planes"]
 
 
 def test_only_one_solves_at_a_time_and_a_waiting_job_says_so(jobs, tmp_path):

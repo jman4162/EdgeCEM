@@ -1,0 +1,5 @@
+
+dist/
+e2e/pages/
+pnpm-lock.yaml
+test/fixture.json

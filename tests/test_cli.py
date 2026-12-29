@@ -55,10 +55,10 @@ def test_run_writes_a_folder_and_reports(capsys, problem, tmp_path):
     assert summary["status"] == "ok"
     assert "solving 10 GHz" in err
     assert str(folder) in err
-    assert load_view(folder)["frequencies"][0]["slices"] == []
+    assert load_view(folder)["frequencies"][0]["planes"] == []
     code, _, _ = run(capsys, "run", problem(SMALL), "--out", folder, "--fields")
     assert code == 0
-    assert len(load_view(folder)["frequencies"][0]["slices"]) == 2
+    assert len(load_view(folder)["frequencies"][0]["planes"]) == 1
 
 
 def test_refusals_have_their_own_code_and_leave_nothing_behind(capsys, problem, tmp_path):
@@ -111,11 +111,12 @@ def test_missing_files_are_bad_input(capsys, tmp_path):
     assert "none.json" in reply["error"]
 
 
-def test_too_many_field_beams_is_bad_input(capsys, problem, tmp_path):
-    ask = SMALL | {"scan": {"theta_deg": list(range(65)), "phi_deg": [0]}}
+def test_too_many_field_planes_is_bad_input(capsys, problem, tmp_path):
+    array = SMALL["array"] | {"nx": 9, "ny": 9}
+    ask = SMALL | {"array": array, "scan": {"theta_deg": [0], "phi_deg": [30]}}
     code, reply, _ = run(capsys, "run", problem(ask), "--out", tmp_path / "out", "--fields")
     assert code == 2
-    assert "64 beams" in reply["error"]
+    assert "81 different offsets" in reply["error"]
 
 
 def test_a_crash_is_not_called_bad_input(capsys, problem, monkeypatch, tmp_path):

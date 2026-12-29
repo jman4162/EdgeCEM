@@ -67,6 +67,7 @@ def test_a_client_plans_and_runs_over_stdio(tmp_path):
         "edgecem_run_status",
         "edgecem_cancel_run",
         "edgecem_render",
+        "edgecem_report",
     }
     assert planned["feasible"]
     assert set(planned["chosen"]["solvers"]) == {"array", "radome", "platform"}
@@ -249,7 +250,7 @@ def test_a_picture_is_never_taken_from_the_run_before_the_one_asked_for(server, 
     refused = copy.deepcopy(EXAMPLE) | {"accuracy_db": 0.1}
     for tool in ("edgecem_start_run", "edgecem_run"):
         call(server, tool, problem=refused, run_id="run")
-        stale = call(server, "edgecem_render", run_id="run")
-        assert "earlier problem" in stale["error"]
+        for show in ("edgecem_render", "edgecem_report"):
+            assert "earlier problem" in call(server, show, run_id="run")["error"]
         assert call(server, "edgecem_run", problem=SMALL)["status"] == "ok"
         assert "file" in call(server, "edgecem_render", run_id="run")
