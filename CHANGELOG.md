@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- `edgecem` command: `example`, `capabilities`, `plan`, `run`, `wall`, `render` and `mcp`, with JSON on
+  standard output and an exit code for each kind of outcome.
+- Near fields on a plane (`edgecem.fields`), hidden where the solver has none to trust, and maps of the
+  incidence angle, loss and phase on a radome wall (`edgecem.radome.wall_map`).
+- Each run folder gains `view.json` with meshes, embedded patterns and wall maps for viewers, and near
+  fields with `--fields`.
+- Pictures of a run (`edgecem.render`) that carry its status and expected error.
+- MCP tools to start, follow and cancel a run in the background and to draw it. The four earlier tools
+  take the same input; `edgecem_run` now also takes turns with the `edgecem` command and other servers.
+- `summary.json` records package versions and a hash of the problem. Numbers that are not finite are
+  written as null, which JSON allows, instead of NaN.
+
 ## 0.1.0 (2026-12-13)
 
 First version.

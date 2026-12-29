@@ -361,6 +361,35 @@ def occluded(origins, targets, corners, skip, tol):
     return out
 
 
+@njit(cache=True, nogil=True)
+def solid_angle(points, corners):
+    """Signed solid angle a surface fills around each point, in steradians.
+
+    Not parallel: planning calls this, perhaps while another thread solves, and Numba ends the
+    process when two threads enter parallel code at once. Callers may split the points over
+    threads of their own.
+    """
+    n = len(points)
+    out = np.zeros(n)
+    for i in range(n):
+        x, y, z = points[i, 0], points[i, 1], points[i, 2]
+        total = 0.0
+        for t in range(len(corners)):
+            ax, ay, az = corners[t, 0, 0] - x, corners[t, 0, 1] - y, corners[t, 0, 2] - z
+            bx, by, bz = corners[t, 1, 0] - x, corners[t, 1, 1] - y, corners[t, 1, 2] - z
+            cx, cy, cz = corners[t, 2, 0] - x, corners[t, 2, 1] - y, corners[t, 2, 2] - z
+            la = math.sqrt(ax * ax + ay * ay + az * az)
+            lb = math.sqrt(bx * bx + by * by + bz * bz)
+            lc = math.sqrt(cx * cx + cy * cy + cz * cz)
+            top = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+            ab = ax * bx + ay * by + az * bz
+            bc = bx * cx + by * cy + bz * cz
+            ca = cx * ax + cy * ay + cz * az
+            total += 2.0 * math.atan2(top, la * lb * lc + ab * lc + bc * la + ca * lb)
+        out[i] = total
+    return out
+
+
 @njit(cache=True, parallel=True)
 def facing_fields(k, eta, points, normals, jdl, mdl, lo, hi):
     """Fields that sources on a wall send to the other parts of the same wall.

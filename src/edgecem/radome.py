@@ -21,6 +21,7 @@ from numpy.typing import ArrayLike
 from edgecem import kernels
 from edgecem.array import ArrayBehaviour, ArrayResult, FiniteArray, beam_peak
 from edgecem.constants import ETA0, wavelength, wavenumber
+from edgecem.installed import InstalledResult
 from edgecem.layers import LayerStack
 from edgecem.mesh import Mesh, clearance, merge
 from edgecem.mom import solve_mom
@@ -280,6 +281,18 @@ def _check_geometry(antenna: ArrayResult, radome: Radome, notes: list[str]) -> N
         warnings.warn(notes[-1], AccuracyWarning, stacklevel=3)
 
 
+@dataclass(frozen=True)
+class _Frame:
+    """How a wave meets the wall at each point (rows) for each port or beam (columns)."""
+
+    strength: FloatArray  # size of the power flow, twice the time average in W/m^2
+    along: FloatArray  # cosine between travel and normal, with its sign
+    side: FloatArray
+    cos: FloatArray  # its size, kept above _MIN_COS
+    te: FloatArray
+    tm: FloatArray
+
+
 class _Wall:
     """Turns fields arriving at the wall into its equivalent currents."""
 
@@ -291,15 +304,8 @@ class _Wall:
         self.normals, self.area = normals, area
         self.grazing_fraction: float | None = None
 
-    def respond(
-        self, e: ComplexArray, h: ComplexArray, rays: FloatArray | None
-    ) -> tuple[tuple[ComplexArray, ComplexArray], tuple[ComplexArray, ComplexArray]]:
-        """Currents ``(J, M)`` of the whole response, and of the reflected wave alone.
-
-        Fields have shape (n_points, 3, n_ports). The direction of travel comes from each
-        port's own power flow, so the response stays linear in the port excitations. Where
-        power barely flows, ``rays`` (same shape) supplies the direction instead.
-        """
+    def frame(self, e: ComplexArray, h: ComplexArray, rays: FloatArray | None) -> _Frame:
+        """Direction in which power arrives at each point, and the polarization axes there."""
         n = self.normals[:, :, None]
         flow = np.real(np.cross(e, np.conj(h), axis=1))
         strength = np.linalg.norm(flow, axis=1, keepdims=True)
@@ -311,7 +317,6 @@ class _Wall:
         along = np.sum(d * n, axis=1)  # (n_points, n_ports)
         side = np.where(along >= 0, 1.0, -1.0)
         c = np.clip(np.abs(along), _MIN_COS, 1.0)
-        self._record_grazing(strength[:, 0] * np.abs(along), c)
 
         # te: unit vector across the plane of incidence; tm: in the wall, along it
         te = np.cross(np.broadcast_to(n, d.shape), d, axis=1)
@@ -320,6 +325,21 @@ class _Wall:
         spare = (spare / np.linalg.norm(spare, axis=1, keepdims=True))[:, :, None]
         te = np.where(size > 1e-9, te / np.where(size > 1e-9, size, 1.0), spare)
         tm = np.cross(te, np.broadcast_to(n, te.shape), axis=1)
+        return _Frame(strength[:, 0], along, side, c, te, tm)
+
+    def respond(
+        self, e: ComplexArray, h: ComplexArray, rays: FloatArray | None
+    ) -> tuple[tuple[ComplexArray, ComplexArray], tuple[ComplexArray, ComplexArray]]:
+        """Currents ``(J, M)`` of the whole response, and of the reflected wave alone.
+
+        Fields have shape (n_points, 3, n_ports). The direction of travel comes from each
+        port's own power flow, so the response stays linear in the port excitations. Where
+        power barely flows, ``rays`` (same shape) supplies the direction instead.
+        """
+        n = self.normals[:, :, None]
+        frame = self.frame(e, h, rays)
+        side, c, te, tm = frame.side, frame.cos, frame.te, frame.tm
+        self._record_grazing(frame.strength * np.abs(frame.along), c)
 
         front = self.stack.response(self.frequency, c)
         behind = self.stack.reversed.response(self.frequency, c)
@@ -357,6 +377,67 @@ class _Wall:
             total = float(power.sum())
             steep = float(power[c < np.cos(np.radians(70))].sum())
             self.grazing_fraction = steep / total if total > 0 else 0.0
+
+
+@dataclass(frozen=True)
+class WallMap:
+    """How one beam meets a radome, for each triangle of the wall.
+
+    It describes the first pass of the antenna's own field, before anything is reflected across
+    the radome. ``incidence_deg`` is the angle between the arriving power and the wall's normal,
+    and ``power_density`` the power arriving per square metre of wall, for a beam whose incident
+    waves carry half a watt. ``loss_db`` and ``phase_deg`` are what a flat wall does to that wave:
+    the power it loses, by reflection and absorption, and the phase it adds to an equal path in
+    air. The solver applies the same flat-wall rule to each port rather than to the whole beam.
+    """
+
+    incidence_deg: FloatArray
+    power_density: FloatArray
+    loss_db: FloatArray
+    phase_deg: FloatArray
+
+
+def wall_map(result: ArrayBehaviour, weights: ArrayLike, radome: Radome | None = None) -> WallMap:
+    """Where and how the beam with port ``weights`` meets the radome.
+
+    ``radome`` is needed only for a wall that was solved inside the array's matrix.
+    """
+    inner = result.antenna if isinstance(result, InstalledResult) else result
+    if isinstance(inner, RadomeResult):
+        radome = inner.radome
+        source = inner.bare.system.sources(inner.currents)
+    elif isinstance(inner, ArrayResult) and radome is not None:
+        source = inner.sources()
+        if inner.system.sheet is not None:  # leave out the wall's own currents
+            metal = np.repeat(np.asarray(inner.system.sheet) == 0, len(kernels.WEIGHT3))
+            source = PointSources.electric(
+                np.ascontiguousarray(source.points[metal]), np.ascontiguousarray(source.jdl[metal])
+            )
+    else:
+        raise ValueError("this result has no radome to map")
+    k = wavenumber(result.frequency)
+    points = np.ascontiguousarray(radome.mesh.centroids)
+    normals = np.ascontiguousarray(radome.mesh.normals)
+    e, h = source.combine(weights).fields(k, points)
+    rays = points - result.array.positions.mean(axis=0)
+    rays = (rays / np.linalg.norm(rays, axis=1, keepdims=True))[:, :, None]
+    f = _Wall(radome.stack, result.frequency, normals, radome.mesh.areas).frame(e, h, rays)
+    c = f.cos[:, 0]
+    # tangential E gives the power through the wall: |E_te|^2 cos / eta and |E_tm|^2 / (cos eta)
+    te = np.abs(np.sum(e * f.te, axis=1)[:, 0]) ** 2 * c / (2 * ETA0)
+    tm = np.abs(np.sum(e * f.tm, axis=1)[:, 0]) ** 2 / c / (2 * ETA0)
+    w = radome.stack.response(result.frequency, c)
+    arriving = te + tm
+    share = np.maximum(arriving, 1e-300)
+    passed = (np.abs(w.t_te) ** 2 * te + np.abs(w.t_tm) ** 2 * tm) / share
+    in_air = np.exp(1j * k * c * radome.stack.thickness)
+    mean_t = (w.t_te * te + w.t_tm * tm) / share * in_air
+    return WallMap(
+        np.degrees(np.arccos(np.clip(np.abs(f.along[:, 0]), 0, 1))),
+        arriving,
+        -db10(passed),
+        np.degrees(np.angle(mean_t)),
+    )
 
 
 def _least_aligned(normals: FloatArray) -> FloatArray:

@@ -12,18 +12,22 @@ is returned as ``"suspect"``.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import math
+import platform as machine
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from edgecem.array import ArrayBehaviour, ArrayResult, FiniteArray, ScanReport
+from edgecem.bundle import check_fields, clear_view, write_view
 from edgecem.cad import load_mesh
 from edgecem.constants import wavelength
 from edgecem.installed import InstalledResult, _ray_origins, install
@@ -44,7 +48,7 @@ from edgecem.radome import (
     thin_sheet_error,
     wall_reflection,
 )
-from edgecem.results import AccuracyWarning, db10, directions
+from edgecem.results import AccuracyWarning, db10, directions, plain
 from edgecem.rwg import build_rwg
 
 MAX_MESH_TRIANGLES = 100_000
@@ -166,6 +170,7 @@ class Plan:
     rejected: tuple[Choice, ...]
     notes: tuple[str, ...]
     geometry: Geometry
+    problem_sha256: str = ""  # of what was planned; empty if refused before reading any file
 
     @property
     def feasible(self) -> bool:
@@ -425,7 +430,9 @@ def build_geometry(problem: Problem) -> Geometry:
         inner = [*array.mesh.port_positions, array.mesh.vertices[-1]]
         if radome is not None:
             inner.extend([radome.mesh.vertices[0], radome.mesh.vertices[-1]])
-        facts["inside_platform"] = platform.is_closed and bool(encloses(platform, inner).any())
+        facts["inside_platform"] = any(
+            encloses(body, inner).any() for body in platform.closed_parts()
+        )
         if radome is not None:
             facts["radome_to_platform_wavelengths"] = _gap(
                 radome.mesh, platform, long, radome.stack.thickness / 2
@@ -523,6 +530,7 @@ def plan(problem: Problem | dict[str, Any]) -> Plan:
     refused = _pre_mesh_refusal(p)
     if refused is not None:
         return refused
+    digest = problem_hash(p)  # now, because a platform file may change or go away later
     geometry = build_geometry(p)
     walls: list[Method | None] = [None]
     if p.radome is not None:
@@ -542,7 +550,7 @@ def plan(problem: Problem | dict[str, Any]) -> Plan:
                 more += f"; set accuracy_db to {c.error_db:g} to get this more accurate one"
             c = Choice(c.solvers, c.unknowns, c.memory_gb, c.minutes, c.precision, (more,))
         rejected.append(c)
-    return Plan(p, chosen, tuple(rejected), _notes(p, geometry), geometry)
+    return Plan(p, chosen, tuple(rejected), _notes(p, geometry), geometry, digest)
 
 
 def _assess(p: Problem, g: Geometry, wall: Method | None, body: Method | None) -> Choice:
@@ -746,35 +754,65 @@ class Outcome:
     plan: Plan
     results: tuple[ArrayBehaviour, ...]
     summary: dict[str, Any]
+    without_radome: tuple[ArrayBehaviour, ...] = ()  # one per frequency if there is a radome
 
     @property
     def status(self) -> str:
         """``"ok"``, or ``"suspect"`` when a check after the run failed."""
         return str(self.summary["status"])
 
+    @property
+    def approximate(self) -> bool:
+        """Whether any part was solved by something other than a full-wave method."""
+        return any(r.diagnostics.fidelity != "full-wave" for r in self.results)
+
+    @property
+    def label(self) -> str:
+        """What must be said next to any number or picture taken from this run."""
+        assert self.plan.choice is not None
+        parts = [f"main-beam gain expected within {self.plan.choice.error_db:g} dB"]
+        if self.approximate:
+            rough = [
+                f"{domain} by {m.name}"
+                for domain, m in self.plan.choice.solvers.items()
+                if m not in (MOM, SHEET, JOINT)
+            ]
+            parts.append(f"approximate: {', '.join(rough)}")
+        if self.status == "ok":
+            return "; ".join(["checks passed", *parts])
+        failed = self.summary["failed_checks"]
+        why = "; ".join(failed[:3]) + (f"; and {len(failed) - 3} more" if len(failed) > 3 else "")
+        return f"{self.status.upper()}, do not rely on this: {why}; {'; '.join(parts)}"
+
 
 def run(
     work: Plan | Problem | dict[str, Any],
     out_dir: str | Path | None = None,
     progress: Callable[[str], None] | None = None,
+    fields: bool = False,
 ) -> Outcome:
     """Execute a plan, check the results, and optionally write them to ``out_dir``.
 
-    Files written: ``summary.json``, the S-parameters as Touchstone, and one far-field cut
-    table per frequency for the first scan angle.
+    Files written: ``summary.json``, the S-parameters as Touchstone, one far-field cut table per
+    frequency for the first scan angle, and ``view.json`` with the arrays that pictures need
+    (see :mod:`edgecem.bundle`). ``fields`` adds near fields to those, which takes longer.
     """
     work = work if isinstance(work, Plan) else plan(work)
     if work.choice is None:
         reasons = "; ".join(dict.fromkeys(r for c in work.rejected for r in c.objections))
         raise ValueError(f"no supported method fits this problem: {reasons}")
     say = progress or (lambda _: None)
-    p, rows, results = work.problem, [], []
+    p, rows, results, bare = work.problem, [], [], []
+    if fields:
+        check_fields(work)  # before the long part
     for f in p.frequencies_hz:
         say(f"solving {f / 1e9:g} GHz with {work.choice.unknowns} unknowns")
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always", AccuracyWarning)
             solved = _solve(work, f)
         results.append(solved.full)
+        if solved.without_radome is not None:
+            bare.append(solved.without_radome)
         rows.append(_describe(work, solved, sorted({str(w.message) for w in caught})))
     failed = [f"{r['frequency_hz'] / 1e9:g} GHz: {c}" for r in rows for c in r["failed_checks"]]
     summary = {
@@ -783,11 +821,26 @@ def run(
         "plan": work.to_dict(),
         "results": rows,
         "definitions": DEFINITIONS,
+        "problem_sha256": work.problem_sha256,
+        "software": {
+            "python": machine.python_version(),
+            **{name: version(name) for name in ("edgecem", "numpy", "scipy", "numba")},
+        },
     }
-    outcome = Outcome(work, tuple(results), summary)
+    outcome = Outcome(work, tuple(results), summary, tuple(bare))
     if out_dir is not None:
-        summary["files"] = write_results(Path(out_dir), outcome)
+        say("writing results" + (" and near fields" if fields else ""))
+        write_run(Path(out_dir), outcome, fields)
     return outcome
+
+
+def problem_hash(problem: Problem) -> str:
+    """SHA-256 of a problem, including the contents of its platform file if it has one."""
+    text = json.dumps(problem.to_dict(), sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(text.encode())
+    if problem.platform is not None and problem.platform.shape == "file" and problem.platform.path:
+        digest.update(Path(problem.platform.path).read_bytes())
+    return digest.hexdigest()
 
 
 DEFINITIONS = {
@@ -972,10 +1025,23 @@ def _inner(result: ArrayBehaviour) -> ArrayBehaviour:
     return result.antenna if isinstance(result, InstalledResult) else result
 
 
+def write_run(folder: Path, outcome: Outcome, fields: bool = False) -> list[str]:
+    """Write every file listed in :func:`run` and return their paths."""
+    files = write_results(folder, outcome) + write_view(folder, outcome, fields)
+    _write_summary(folder, outcome.summary, files)
+    return files
+
+
 def write_results(folder: Path, outcome: Outcome) -> list[str]:
-    """Write the files listed in :func:`run` and return their paths."""
+    """Write the numbers of a run, without what pictures need, and return the paths.
+
+    The view of an earlier run in the same folder is removed, since it no longer applies.
+    """
     p, results, summary = outcome.plan.problem, outcome.results, outcome.summary
     folder.mkdir(parents=True, exist_ok=True)
+    # first, so that a run stopped halfway leaves no old summary beside new files
+    (folder / "summary.json").unlink(missing_ok=True)
+    clear_view(folder)
     files = []
     order = np.argsort(p.frequencies_hz)
     s = np.stack([results[i].s for i in order])
@@ -992,12 +1058,15 @@ def write_results(folder: Path, outcome: Outcome) -> list[str]:
     problem_path = folder / "problem.json"
     problem_path.write_text(json.dumps(p.to_dict(), indent=2) + "\n")
     files.append(problem_path)
-    summary_path = folder / "summary.json"
-    files.append(summary_path)
-    paths = [str(x) for x in files]
-    summary["files"] = paths
-    summary_path.write_text(json.dumps(summary, indent=2) + "\n")
+    paths = [str(x) for x in [*files, folder / "summary.json"]]
+    _write_summary(folder, summary, paths)
     return paths
+
+
+def _write_summary(folder: Path, summary: dict[str, Any], files: list[str]) -> None:
+    summary["files"] = files
+    text = json.dumps(plain(summary), indent=2, allow_nan=False)
+    (folder / "summary.json").write_text(text + "\n")
 
 
 def _write_cut(path: Path, p: Problem, result: ArrayBehaviour) -> None:

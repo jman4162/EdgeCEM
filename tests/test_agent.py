@@ -4,15 +4,19 @@ import asyncio
 import copy
 import importlib.metadata
 import json
+import os
 import sys
+import time
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("mcp")
 
 from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp.client.stdio import get_default_environment, stdio_client
 
+from edgecem.jobs import solver_slot
 from edgecem.mcp import EXAMPLE, create_server
 
 SMALL = {
@@ -39,7 +43,10 @@ def test_a_client_plans_and_runs_over_stdio(tmp_path):
 
     async def session():
         params = StdioServerParameters(
-            command=sys.executable, args=["-m", "edgecem.mcp", "--workspace", str(tmp_path)]
+            command=sys.executable,
+            args=["-m", "edgecem.mcp", "--workspace", str(tmp_path)],
+            # the client passes on few variables, and this one keeps tests off the user's lock
+            env={**get_default_environment(), "EDGECEM_LOCK_DIR": os.environ["EDGECEM_LOCK_DIR"]},
         )
         async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
             await client.initialize()
@@ -56,6 +63,10 @@ def test_a_client_plans_and_runs_over_stdio(tmp_path):
         "edgecem_plan",
         "edgecem_run",
         "edgecem_wall_response",
+        "edgecem_start_run",
+        "edgecem_run_status",
+        "edgecem_cancel_run",
+        "edgecem_render",
     }
     assert planned["feasible"]
     assert set(planned["chosen"]["solvers"]) == {"array", "radome", "platform"}
@@ -131,6 +142,59 @@ def test_wall_response(server):
     json.dumps(opaque, allow_nan=False)
 
 
+def follow(server, run_id, limit=90):
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        reply = call(server, "edgecem_run_status", run_id=run_id)
+        if reply["state"] != "running":
+            return reply
+        time.sleep(0.1)
+    raise AssertionError(f"still {reply}")
+
+
+def test_background_run_is_followed_and_drawn(server, tmp_path):
+    pytest.importorskip("matplotlib")
+    started = call(server, "edgecem_start_run", problem=SMALL, run_id="bg", fields=True)
+    assert started["state"] == "running"
+    assert started["expected_error_db"] > 0
+    assert started["estimated_minutes"] > 0
+    done = follow(server, "bg")
+    assert done["state"] == "finished"
+    assert done["result"]["status"] == "ok"
+    for view in ("pattern", "wave"):
+        picture = call(server, "edgecem_render", run_id="bg", view=view, theta_deg=30)
+        assert Path(picture["file"]).parent == tmp_path / "bg"
+        assert Path(picture["file"]).stat().st_size > 10_000
+        assert "dB" in picture["label"]
+    missing = call(server, "edgecem_render", run_id="bg", view="wall")
+    assert missing["status"] == "failed"
+    assert "no radome" in missing["error"]
+
+
+def test_background_run_is_refused_at_once_and_can_be_cancelled(server, tmp_path):
+    ask = copy.deepcopy(EXAMPLE) | {"accuracy_db": 0.1}
+    refused = call(server, "edgecem_start_run", problem=ask, run_id="no")
+    assert refused["state"] == "refused"
+    assert refused["plan"]["alternatives"][0]["why_not"]
+    with solver_slot():
+        call(server, "edgecem_start_run", problem=SMALL, run_id="bg")
+        clash = call(server, "edgecem_run", problem=SMALL, run_id="bg")
+        assert "still running" in clash["error"]
+        early = call(server, "edgecem_render", run_id="bg")
+        assert "still running" in early["error"]
+        assert call(server, "edgecem_cancel_run", run_id="bg")["state"] == "cancelled"
+    assert "no job" in call(server, "edgecem_run_status", run_id="other")["error"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_background_tools_stay_inside_the_workspace(server, tmp_path):
+    for bad in ("../escape", "/tmp/x", ""):
+        for tool in ("edgecem_start_run", "edgecem_render"):
+            extra = {"problem": SMALL} if tool == "edgecem_start_run" else {}
+            assert "run_id" in call(server, tool, run_id=bad, **extra)["error"]
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_zero_radius_returns_clean_error_not_assertion_error(server):
     bad = SMALL | {
         "radome": {
@@ -176,3 +240,16 @@ def test_coarse_cad_platforms_are_remeshed(tmp_path):
     assert not any("coarse" in w for w in reply["results"][0]["warnings"])
     low, high = reply["plan"]["geometry"]["platform_bounds_m"]
     assert (low[0], high[0]) == (-0.06, 0.06)
+
+
+def test_a_picture_is_never_taken_from_the_run_before_the_one_asked_for(server, tmp_path):
+    pytest.importorskip("matplotlib")
+    assert call(server, "edgecem_run", problem=SMALL)["status"] == "ok"
+    assert "file" in call(server, "edgecem_render", run_id="run")
+    refused = copy.deepcopy(EXAMPLE) | {"accuracy_db": 0.1}
+    for tool in ("edgecem_start_run", "edgecem_run"):
+        call(server, tool, problem=refused, run_id="run")
+        stale = call(server, "edgecem_render", run_id="run")
+        assert "earlier problem" in stale["error"]
+        assert call(server, "edgecem_run", problem=SMALL)["status"] == "ok"
+        assert "file" in call(server, "edgecem_render", run_id="run")

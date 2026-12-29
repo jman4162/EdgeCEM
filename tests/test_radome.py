@@ -7,7 +7,7 @@ from edgecem.array import FiniteArray
 from edgecem.constants import C0
 from edgecem.layers import Layer, LayerStack
 from edgecem.primitives import plate, strip_dipole
-from edgecem.radome import Radome, compare, cover, cover_thin, reflects_too_much
+from edgecem.radome import Radome, compare, cover, cover_thin, reflects_too_much, wall_map
 from edgecem.results import AccuracyWarning
 from edgecem.verify.shell import centred_dipole_impedance_change, dipole_in_shell
 from two_sheets import TwoSheets, solve_with_two_sheets
@@ -16,6 +16,7 @@ F = C0  # one-metre wavelength
 THIN = LayerStack([Layer(0.02, 2.5)])
 WALL = LayerStack([Layer(0.05, 3.0)])
 SANDWICH = LayerStack.a_sandwich(Layer(0.03, 4.0), Layer(0.18, 1.1))
+SANDWICH_LOSSY = LayerStack.a_sandwich(Layer(0.03, 4.0, 0.02), Layer(0.18, 1.1, 0.004))
 
 
 @pytest.fixture(scope="module")
@@ -291,3 +292,50 @@ def test_window_choice_matters_little_unless_the_wall_reflects_strongly(array, m
     loss, pointing = shift(LayerStack([Layer(0.125, 4.0)]), ogive)
     assert loss > 1.0
     assert pointing > 10.0
+
+
+def test_wall_map_of_a_centred_dipole_is_head_on_everywhere():
+    """Every ray from the centre of a sphere meets it at a right angle."""
+    bare = short_dipole((0, 0, 0))
+    c = cover(bare, Radome.dome(SANDWICH_LOSSY, 3.0, 0.2, np.pi))
+    m = wall_map(c, [1.0])
+    assert m.incidence_deg.max() < 6  # facets are flat and the near field is not quite radial
+    lit = m.power_density > 0.1 * m.power_density.max()
+    flat = float(SANDWICH_LOSSY.transmission_loss_db(F, [1.0])[0, 0])
+    np.testing.assert_allclose(m.loss_db[lit], flat, atol=0.01)
+
+
+def test_wall_map_angles_follow_the_rays_from_an_off_centre_source():
+    where = np.array([0, 0, 1.2])
+    dome = Radome.dome(SANDWICH, 3.0, 0.2)
+    m = wall_map(cover(short_dipole(where), dome), [1.0])
+    ray = dome.mesh.centroids - where
+    cos = np.abs(np.einsum("ij,ij->i", ray, dome.mesh.normals)) / np.linalg.norm(ray, axis=1)
+    lit = m.power_density > 0.05 * m.power_density.max()
+    np.testing.assert_allclose(m.incidence_deg[lit], np.degrees(np.arccos(cos[lit])), atol=1.5)
+
+
+def test_wall_map_phase_is_what_the_wall_adds_to_an_equal_path_in_air():
+    c = cover(short_dipole((0, 0, 0)), Radome.dome(WALL, 3.0, 0.2, np.pi))
+    m = wall_map(c, [1.0])
+    t = WALL.response(F, [1.0]).t_te[0] * np.exp(1j * 2 * np.pi * WALL.thickness)
+    lit = m.power_density > 0.1 * m.power_density.max()
+    np.testing.assert_allclose(m.phase_deg[lit], np.degrees(np.angle(t)), atol=0.3)
+    assert np.degrees(np.angle(t)) < 0  # denser than air: later
+
+
+def test_wall_map_is_the_same_whichever_method_solved_the_wall(array):
+    dome = Radome.dome(THIN, 1.8, 0.14)
+    a = array.steering_weights(np.radians(30), 0.0)
+    flat, full = (
+        wall_map(cover(array, dome), a),
+        wall_map(cover_thin(array.array, dome, F, 70.0), a, radome=dome),
+    )
+    lit = flat.power_density > 0.1 * flat.power_density.max()
+    np.testing.assert_allclose(flat.incidence_deg[lit], full.incidence_deg[lit], atol=2)
+    np.testing.assert_allclose(flat.loss_db[lit], full.loss_db[lit], atol=0.02)
+
+
+def test_wall_map_needs_a_wall(array):
+    with pytest.raises(ValueError, match="no radome"):
+        wall_map(array, np.ones(9))

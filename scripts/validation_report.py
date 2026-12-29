@@ -35,6 +35,7 @@ import test_sphere
 from edgecem.array import ArrayResult, FiniteArray
 from edgecem.cad import load_mesh
 from edgecem.constants import C0
+from edgecem.fields import field_slice
 from edgecem.installed import install, solve_installed
 from edgecem.layers import Layer, LayerStack
 from edgecem.mesh import merge
@@ -474,6 +475,65 @@ def platforms() -> Iterator[Row]:
     )
 
 
+def near_fields() -> Iterator[Row]:
+    """Relative RMS difference of complex E over the points that a field slice shows."""
+
+    def antenna(edge: float, segments: int) -> ArrayResult:
+        ground = plate(1.8, 1.8, edge).translate((0, 0, -0.25))
+        element = strip_dipole(0.45, 0.02, segments)
+        return FiniteArray.rectangular(element, 3, 3, 0.5, 0.5, [ground]).solve(F, 70.0)
+
+    def shown(result: object, **options: object) -> tuple[np.ndarray, np.ndarray]:
+        s = field_slice(result, [(25, 90)], 90, **(window | options))
+        return s.e[0], s.valid
+
+    def off(a: tuple[np.ndarray, np.ndarray], b: tuple[np.ndarray, np.ndarray]) -> float:
+        both = a[1] & b[1]
+        return 100 * float(np.linalg.norm((a[0] - b[0])[both]) / np.linalg.norm(b[0][both]))
+
+    window: dict[str, object] = {"extent": (-3, 3, -1, 3), "spacing": 0.05}
+    bare = antenna(0.13, 8)
+    sandwich = LayerStack.a_sandwich(Layer(0.03, 4.0, 0.015), Layer(0.18, 1.1, 0.002))
+    walls = [shown(cover(bare, Radome.dome(sandwich, 2.0, e))) for e in (0.14, 0.07)]
+    wall = off(*walls)
+    yield Row(
+        "3x3 array under a sandwich dome, wall mesh refined from 0.14 to 0.07",
+        "The finer mesh",
+        "< 1%",
+        f"{wall:.2f}%",
+        wall < 1,
+    )
+    for name, eps in (("low-contrast", 2.5), ("dense", 4.0)):
+        dome = Radome.dome(LayerStack([Layer(0.02, eps)]), 1.8, 0.14)
+        full = shown(cover_thin(bare.array, dome, F, 70.0), radome=dome)
+        fast, none = off(shown(cover(bare, dome)), full), off(shown(bare), full)
+        yield Row(
+            f"3x3 array under a {name} dome, inside and outside",
+            "Wall inside the moment-method matrix",
+            "< 2%",
+            f"{fast:.2f}%, where the dome itself changes the field by {none:.0f}%",
+            fast < 2,
+        )
+    refined = off(shown(bare), shown(antenna(0.05, 20)))
+    yield Row(
+        "3x3 array alone, its own mesh refined from 0.13 to 0.05",
+        "The finer mesh",
+        "none set",
+        f"{refined:.1f}%",
+        None,
+    )
+    skins = [cylinder(1.0, 6.0, e).rotate("y", 90).translate((0, 0, -1.8)) for e in (0.14, 0.07)]
+    window["extent"] = (-3, 3, -3, 3)
+    skin = off(*(shown(install(bare, x)) for x in skins))
+    yield Row(
+        "Same array above a cylinder, the cylinder's mesh refined from 0.14 to 0.07",
+        "The finer mesh",
+        "none set",
+        f"{skin:.1f}%",
+        None,
+    )
+
+
 def pattern_error(
     fast: object, full: object, scans: list[tuple[float, float]] | None = None
 ) -> str:
@@ -525,6 +585,12 @@ SECTIONS = [
         "closed form, EdgeCEM's own moment method",
         platforms,
     ),
+    (
+        "Near fields, where they are shown",
+        "V1",
+        "mesh refinement, full-wave thin sheet",
+        near_fields,
+    ),
 ]
 
 INTRO = """# Validation
@@ -565,6 +631,9 @@ NOTES = """## Missed targets and weak spots
   element's scattering does.
 - Radomes other than spheres were compared with EdgeCEM's own moment method, with walls made of
   one or two sheets. A thick solid wall on an ogive has no reference.
+- Near fields have no independent reference and no part in the planner's stated error. They are
+  hidden within 0.15 wavelengths of any surface, where the field of the discrete currents depends
+  on the mesh, and inside radome walls and solid bodies.
 - Platforms were at most 12 wavelengths long.
 - Reciprocity holds by construction in the moment method and is not listed as evidence there.
   Power balance nearly does too: it tests that the far field and the matrix agree with each

@@ -41,6 +41,7 @@ physical optics for the aircraft. Planning and solving took under a minute on a 
 pip install edgecem            # solver, planner, Touchstone and file export
 pip install "edgecem[cad]"     # STEP, IGES, BREP and STL import (gmsh, which is GPL)
 pip install "edgecem[mcp]"     # server for AI agents
+pip install "edgecem[plot]"    # pictures of a run
 ```
 
 Python 3.11 or later on Linux or macOS. The first run compiles the kernels, which took eight
@@ -138,7 +139,7 @@ problem = {
 }
 p = plan(problem)
 print(p.to_dict()["chosen"])  # method of moments for the array, physical optics for the body
-outcome = run(p, "result")  # writes S-parameters, far-field tables and a summary
+outcome = run(p, "result")  # writes S-parameters, far-field tables, a summary and a view
 print(outcome.status)  # "ok", or "suspect" with the checks that failed
 ```
 
@@ -147,11 +148,37 @@ Ask for `accuracy_db` of 0.5 and the same platform goes into the array's matrix 
 [design notes](https://github.com/jman4162/EdgeCEM/blob/main/docs/design.md); no language model
 takes part in them.
 
+## Use it from the command line
+
+```bash
+edgecem example > problem.json          # a 4x4 array under a dome on a cylinder, to edit
+edgecem plan problem.json               # solvers, expected error, time; nothing is solved
+edgecem run problem.json --out result --fields
+edgecem render result --view wave --theta-deg 40 --phi-deg 90    # needs edgecem[plot]
+edgecem wall problem.json --incidence-deg 0,30,60
+```
+
+Each command prints one JSON document on standard output and its progress on standard error. The exit
+code is 0 when the result can be used, 1 if something broke, 2 for wrong input, 3 when the planner
+refuses the problem and 4 when a check after the run failed.
+
+![Wave leaving a 4x4 array steered to 40 degrees, with a sandwich radome and without it](https://raw.githubusercontent.com/jman4162/EdgeCEM/main/docs/figures/08_wave.png)
+
+What those commands draw. `--fields` saves the near field of every scan beam, which can take as long as
+the solution. Grey marks places where the solver has no trustworthy field: close to surfaces, inside the
+radome wall and inside solid bodies.
+
+Every picture carries the run's label: whether its checks passed, the expected error, and which parts
+are approximate. The `pattern` view can steer to any angle, and `wall` colours the radome by angle of
+incidence, loss or phase. The run folder also holds `view.json` and raw arrays for other viewers.
+
 ## Use it from an AI agent
 
-`edgecem-mcp` serves four tools over the Model Context Protocol: list the solvers and their
-measured errors, plan, run, and look up the transmission of a layered wall. It reads and writes
-files only inside its workspace folder.
+`edgecem-mcp` (or `edgecem mcp`) serves these tools over the Model Context Protocol: list the solvers
+and their measured errors, plan, run, look up the transmission of a layered wall, start a run in the
+background, follow or cancel it, and draw a finished run. It reads and writes files only inside its
+workspace folder. Solutions started by the server or by the `edgecem` command take turns, one at a time
+for each user, because each may need most of the memory.
 
 ```json
 {"mcpServers": {"edgecem": {"command": "edgecem-mcp", "args": ["--workspace", "/path/to/work"]}}}

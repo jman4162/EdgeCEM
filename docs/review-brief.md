@@ -29,6 +29,7 @@ second environment; instructions are at the top of `scripts/crosscheck_bempp.py`
 | 7 | The planner picks a valid solver for each part, states a fair error, and refuses otherwise | Rule tests and checks after each run | `src/edgecem/planner.py`, `tests/test_planner.py`, `tests/test_installed.py` |
 | 8 | An agent can use it safely through MCP | Client-server test over standard input and output; APAB's agent loop with a scripted model; file access limited to a workspace | `src/edgecem/mcp.py`, `src/edgecem/interop/apab.py`, `tests/test_agent.py`, `tests/test_apab.py` |
 | 9 | Exports mean what their readers expect | Tests against the installed consumer packages | `src/edgecem/interop/touchstone.py`, `tests/test_interop.py` |
+| 10 | A field, wall map or picture never appears without its label, and near fields only where the mesh does not decide them | Tests for each refusal; refinement and thin-sheet comparisons | `src/edgecem/fields.py`, `src/edgecem/bundle.py`, `src/edgecem/render.py`, `tests/test_fields.py`, `tests/test_bundle.py`, `tests/test_render.py` |
 
 ## Targets that were missed
 

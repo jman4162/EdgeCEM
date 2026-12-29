@@ -58,6 +58,7 @@ pam = ["phased-array-modeling>=1.9"]
 plot = ["matplotlib>=3.8"]
 
 [project.scripts]
+edgecem = "edgecem.cli:main"
 edgecem-mcp = "edgecem.mcp:main"
 edgecem-apab = "edgecem.interop.apab:main"
 
@@ -129,7 +130,7 @@ warn_unreachable = true
 files = ["src/edgecem"]
 
 [[tool.mypy.overrides]]
-module = ["numba.*", "scipy.*", "gmsh.*", "phased_array.*", "metasurface_py.*", "opensatcom.*", "mcp.*", "apab.*"]
+module = ["numba.*", "mpl_toolkits.*", "scipy.*", "gmsh.*", "phased_array.*", "metasurface_py.*", "opensatcom.*", "mcp.*", "apab.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

@@ -67,6 +67,19 @@ def db10(x: ArrayLike) -> FloatArray:
     return out
 
 
+def plain(value: Any) -> Any:
+    """Copy of nested data that is valid JSON: numbers that are not finite become None."""
+    if isinstance(value, dict):
+        return {k: plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
+    return value
+
+
 @dataclass(frozen=True)
 class FarField:
     """Complex far field on a theta-phi grid.

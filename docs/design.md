@@ -76,6 +76,53 @@ theory. `cover` warns outside them and the planner refuses.
 diffraction, no creeping waves, one bounce. The platform's reflection back into the ports is
 computed afterwards and reported as `platform_reaction`, because the S-parameters leave it out.
 
+## Near fields and wall maps
+
+`field_slice` adds up the fields of the solved currents on a plane. Those currents are stored as
+points, so the field is wrong close to them, and inside a radome wall there is none: the wall is
+replaced by currents on its middle surface. Such places hold NaN, so no program can draw them by
+mistake. The band reaches the largest of 0.15 wavelengths, the mean mesh edge and half the wall's
+thickness from every surface that carries current. Solid bodies are hidden whole, also when a fin or
+another loose sheet stands on them. A body with walls inside its skin is refused, because inside and
+outside cannot be told apart there.
+
+Outside the band, refining a radome's mesh changes the field by 0.1%, and the locally flat wall agrees
+with the wall solved in the matrix within 0.8% ([validation](validation.md)). Refining the antenna's own
+mesh matters more, 3%. The planner's stated error is for the main-beam gain and does not cover near
+fields.
+
+`wall_map` repeats steps 2 and 3 of the radome model for a whole beam. It shows the first pass only,
+before anything is thrown back across the radome, while the solver applies the same rule to each port
+and iterates.
+
+## Run folder
+
+`planner.run(problem, folder)` writes the numbers first (`summary.json`, Touchstone, far-field tables),
+then `view/*.bin` and last `view.json`, which describes those raw little-endian arrays: meshes, embedded
+patterns of each port, cuts in the scan planes, wall maps and, on request, near fields. A run stopped
+halfway therefore leaves no description of files that are missing.
+
+`view.json` repeats the status, the expected error and whether a part is approximate. `load_view`
+refuses a view without them, one whose `summary.json` is from another run, and one that names files
+outside its folder. A viewer needs no solver: it adds up ports with the steering weights given under
+`convention`.
+
+At most 64 beams get wall maps and near fields, since each can take megabytes. Asking for near fields
+of more, or in a plane over 40 wavelengths wide, is refused before solving; wall maps are left out,
+and the view says so.
+
+## Background runs
+
+A job is `edgecem run` in its own process, so that it can be stopped and its memory is freed. It ends
+by itself when the server that started it is gone. The lock file `~/.cache/edgecem/solver.lock` makes
+the `edgecem` command and the servers take turns. The system releases it when its holder ends for
+whatever reason. Where files cannot be locked, only runs within one process take turns. Calls to
+`planner.run` from Python do not wait.
+
+The server plans in one thread while it may be solving in another. Numba's default threading ends the
+process when two threads enter parallel code together, so nothing that planning calls may be a
+parallel Numba function.
+
 ## Planner rules
 
 `edgecem.planner` lists every combination of radome and platform solver and applies these rules.

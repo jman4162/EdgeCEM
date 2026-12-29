@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 
@@ -11,6 +13,8 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
+
+from edgecem import kernels
 
 FloatArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
@@ -165,19 +169,46 @@ class Mesh:
         """Number of electrically separate pieces (pieces sharing an edge count as one)."""
         return self._components[0]
 
+    def closed_parts(self, keep: NDArray[np.bool_] | None = None) -> list[Mesh]:
+        """Each edge-connected piece that encloses a volume, without its ports.
+
+        Sheets that stand on a closed body, such as a fin, are left out and the body is kept.
+        ``keep`` limits the search to some of the triangles.
+        """
+        whole = self if keep is None else self._subset(np.asarray(keep, dtype=bool))
+        whole = whole._subset(whole._without_loose_sheets())
+        n, labels = whole._components
+        return [whole._subset(labels == i).oriented_outward() for i in range(n)]
+
+    def _without_loose_sheets(self) -> NDArray[np.bool_]:
+        """Which triangles are left after taking away, again and again, those with a free edge."""
+        t = self.triangles
+        left = np.ones(len(t), dtype=bool)
+        if len(t) == 0:
+            return left
+        e = np.sort(np.concatenate([t[:, [1, 2]], t[:, [2, 0]], t[:, [0, 1]]]), axis=1)
+        _, inv, uses = np.unique(e, axis=0, return_inverse=True, return_counts=True)
+        edges = inv.reshape(3, -1)
+        while (loose := left & np.any(uses[edges] == 1, axis=0)).any():
+            left &= ~loose
+            uses = uses - np.bincount(edges[:, loose].ravel(), minlength=len(uses))
+        return left
+
+    @property
+    def has_inner_walls(self) -> bool:
+        """Whether some edge joins three or more triangles, as where a bulkhead meets a hull."""
+        return bool(np.any(self._edge_counts > 2))
+
+    def _subset(self, mask: NDArray[np.bool_]) -> Mesh:
+        return replace(self, triangles=self.triangles[mask], tags=self.tags[mask], ports=())
+
     def closed_component_radii(self) -> list[float]:
         """Bounding radius of each closed edge-connected component in the mesh."""
-        n, labels = self._components
         radii: list[float] = []
-        for comp in range(n):
-            mask = labels == comp
-            tc = self.triangles[mask]
-            edges = np.sort(np.concatenate([tc[:, [1, 2]], tc[:, [2, 0]], tc[:, [0, 1]]]), axis=1)
-            counts = np.unique(edges, axis=0, return_counts=True)[1]
-            if np.all(counts >= 2):
-                pts = self.vertices[np.unique(tc)]
-                centre = 0.5 * (pts.min(axis=0) + pts.max(axis=0))
-                radii.append(float(np.linalg.norm(pts - centre, axis=1).max()))
+        for part in self.closed_parts():
+            pts = part.vertices[np.unique(part.triangles)]
+            centre = 0.5 * (pts.min(axis=0) + pts.max(axis=0))
+            radii.append(float(np.linalg.norm(pts - centre, axis=1).max()))
         return radii
 
     def oriented_outward(self) -> Mesh:
@@ -344,15 +375,36 @@ def stitch(
 
 def encloses(surface: Mesh, points: ArrayLike) -> NDArray[np.bool_]:
     """Which points lie inside a closed surface, from the solid angle it fills around them."""
-    out = []
-    for p in np.atleast_2d(np.asarray(points, dtype=float)):
-        a, b, c = np.moveaxis(surface.vertices[surface.triangles] - p, 1, 0)
-        la, lb, lc = (np.linalg.norm(x, axis=1) for x in (a, b, c))
-        top = np.einsum("ij,ij->i", a, np.cross(b, c))
-        dot = [np.einsum("ij,ij->i", x, y) for x, y in ((a, b), (b, c), (c, a))]
-        angle = 2 * np.arctan2(top, la * lb * lc + dot[0] * lc + dot[1] * la + dot[2] * lb)
-        out.append(abs(angle.sum()) > 2 * np.pi)
-    return np.array(out)
+    p = np.ascontiguousarray(np.atleast_2d(np.asarray(points, dtype=float)))
+    corners = surface.corners
+    workers = min(os.cpu_count() or 1, 1 + len(p) * len(corners) // 2_000_000)
+    with ThreadPoolExecutor(workers) as pool:
+        parts = pool.map(lambda x: kernels.solid_angle(x, corners), np.array_split(p, workers))
+        out: NDArray[np.bool_] = np.abs(np.concatenate(list(parts))) > 2 * np.pi
+    return out
+
+
+def within(surface: Mesh, points: ArrayLike, distance: float) -> NDArray[np.bool_]:
+    """Which points lie no further than ``distance`` from a surface, measured exactly."""
+    if not (np.isfinite(distance) and distance >= 0):
+        raise ValueError("distance must be finite and not negative")
+    p = np.asarray(points, dtype=float).reshape(-1, 3)
+    out = np.zeros(len(p), dtype=bool)
+    if surface.n_triangles == 0:
+        return out
+    corners, centres = surface.corners, surface.centroids
+    reach = distance + float(np.linalg.norm(corners - centres[:, None], axis=2).max())
+    tree = cKDTree(centres)
+    for start in range(0, len(p), 4096):  # bounds the memory for point-triangle pairs
+        part = p[start : start + 4096]
+        near = tree.query_ball_point(part, reach)
+        i = np.repeat(np.arange(len(part)), [len(x) for x in near])
+        if len(i) == 0:
+            continue
+        j = np.concatenate([np.asarray(x, dtype=np.int64) for x in near])
+        close = _point_triangle(part[i], corners[j]) <= distance
+        out[start + i[close]] = True
+    return out
 
 
 def clearance(a: Mesh, b: Mesh) -> float:
