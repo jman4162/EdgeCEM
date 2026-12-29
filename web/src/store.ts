@@ -24,6 +24,16 @@ interface Choices {
 const prefers = (query: string): boolean =>
   typeof window !== 'undefined' && window.matchMedia(`(prefers-${query})`).matches;
 
+/** Where a run opens: at its first beam, and with nothing left over from the run before it. */
+export const opening = (scan: { theta_deg: number[] }): Partial<Choices> => ({
+  tab: 'scene',
+  frequency: 0,
+  phi: 0,
+  theta: scan.theta_deg[0] ?? 0,
+  show: 'wave',
+  compare: 'both',
+});
+
 export const useChoices = create<Choices>((set) => ({
   mode: 'engineer',
   tab: 'scene',

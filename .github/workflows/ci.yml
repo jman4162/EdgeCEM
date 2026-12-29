@@ -74,11 +74,18 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - run: uv run --no-dev python scripts/e2e_pages.py
+      # from here on only what a person gets with pip install
+      - run: |
+          uv build --wheel
+          uv venv clean
+          uv pip install --python clean/bin/python "$(ls dist/*.whl)[ui]"
+          clean/bin/python scripts/e2e_pages.py
       - run: pnpm exec playwright install --with-deps --only-shell chromium
         working-directory: web
       - run: pnpm e2e
         working-directory: web
+        env:
+          EDGECEM: ${{ github.workspace }}/clean/bin/edgecem
       - uses: actions/upload-artifact@v4
         with:
           name: viewer

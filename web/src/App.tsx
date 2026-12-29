@@ -62,7 +62,7 @@ export function App({ run, explore }: Loaded) {
   );
 }
 
-function Engineer({ run }: { run: Run }) {
+export function Engineer({ run }: { run: Run }) {
   const { tab, theta, set } = useChoices();
   const { view, summary } = run;
   const steers = tab === 'scene' || tab === 'pattern';

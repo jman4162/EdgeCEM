@@ -1,8 +1,10 @@
 import { Component, StrictMode, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { LocalApp } from './app/LocalApp';
 import { load } from './data/decode';
 import type { Payload } from './data/types';
+import { opening, useChoices } from './store';
 import './style.css';
 
 function Problem({ text }: { text: string }) {
@@ -33,8 +35,19 @@ async function start(): Promise<void> {
     if (!payload) {
       throw new Error('It was built without any. Use "edgecem report" to make a page for a run.');
     }
+    if (payload.kind === 'edgecem-app') {
+      root.render(
+        <StrictMode>
+          <Guard>
+            <LocalApp />
+          </Guard>
+        </StrictMode>,
+      );
+      return;
+    }
     const loaded = await load(payload);
     slot?.remove(); // megabytes of text that nothing needs any more
+    if (loaded.run) useChoices.getState().set(opening(loaded.run.view.scan));
     document.title = loaded.run ? `${loaded.run.name}, EdgeCEM` : 'Build a radome';
     root.render(
       <StrictMode>

@@ -750,6 +750,209 @@ thead th {
   background: color-mix(in srgb, var(--accent) 22%, var(--panel));
 }
 
+.design {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 25rem minmax(0, 1fr);
+}
+.design > main {
+  display: grid;
+  grid-template-rows: clamp(15rem, 42vh, 32rem) auto;
+  align-content: start;
+}
+.form {
+  background: var(--panel);
+  overflow: auto;
+  padding: 1rem 1.2rem 2rem;
+  display: grid;
+  gap: 1.6rem;
+  align-content: start;
+}
+.form section {
+  display: grid;
+  gap: 0.8rem;
+}
+.form h3 {
+  font-size: 1.1rem;
+}
+.fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.7rem 1rem;
+}
+.field {
+  display: grid;
+  gap: 0.2rem;
+  align-content: start;
+  min-width: 0;
+}
+.field label {
+  font-size: 0.87rem;
+  color: var(--muted);
+}
+.field .box {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--page);
+}
+.field .box:focus-within {
+  outline: 3px solid var(--accent);
+  outline-offset: 1px;
+}
+.field input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  padding: 0.4rem 0.55rem;
+}
+.field .unit {
+  padding-right: 0.55rem;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
+.field [aria-invalid='true'] {
+  color: var(--warn);
+}
+.field .box:has([aria-invalid='true']) {
+  border-color: var(--warn);
+}
+.fault {
+  color: var(--warn);
+  font-size: 0.82rem;
+}
+.bad {
+  color: var(--warn);
+}
+.muted {
+  color: var(--muted);
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.check input {
+  width: 1.1rem;
+  height: 1.1rem;
+  accent-color: var(--accent);
+}
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.9rem;
+}
+.presets span {
+  color: var(--muted);
+}
+.edit-layers {
+  width: 100%;
+}
+.edit-layers caption {
+  text-align: left;
+  font-size: 0.87rem;
+  color: var(--muted);
+  padding-bottom: 0.2rem;
+}
+.edit-layers th,
+.edit-layers td {
+  border: 0;
+  padding: 0.2rem 0.4rem 0.2rem 0;
+  font-size: 0.87rem;
+}
+.icon {
+  padding: 0.35rem;
+  line-height: 0;
+}
+.icon svg {
+  width: 1rem;
+  height: 1rem;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.preview .speed {
+  position: absolute;
+  left: 1rem;
+  bottom: 0.8rem;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
+.under {
+  padding: 1.2rem clamp(1rem, 2.5vw, 2rem) 3rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.8rem;
+  max-width: 70rem;
+}
+.verdict-box {
+  display: grid;
+  gap: 0.9rem;
+}
+.verdict-box ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.2rem;
+  max-width: 80ch;
+}
+.go {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.8rem 1.4rem;
+}
+.go .field {
+  width: 15rem;
+}
+.go .check {
+  padding-bottom: 0.4rem;
+}
+.job {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.2rem;
+  padding: 0.7rem 1rem;
+  background: var(--panel);
+  border-radius: 4px;
+}
+.job p {
+  flex: 1 1 18rem;
+}
+.job progress {
+  width: 6rem;
+  accent-color: var(--accent);
+}
+.clash {
+  color: var(--warn);
+}
+.share pre {
+  margin: 0.8rem 0 0;
+  background: var(--panel);
+}
+.share .row {
+  align-items: center;
+  margin-top: 0.8rem;
+}
+.when {
+  white-space: nowrap;
+}
+.trouble {
+  padding: 0.6rem 1rem;
+  background: var(--warn-page);
+  color: var(--warn);
+  font-weight: 700;
+}
+
 .failure {
   max-width: 40rem;
   margin: 12vh auto;
@@ -795,6 +998,34 @@ thead th {
   }
 }
 @media (max-width: 56rem) {
+  .design {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .design > main {
+    display: contents;
+  }
+  .form {
+    overflow: visible;
+  }
+  .design .preview {
+    order: -1;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    flex: none;
+    height: 34vh;
+    background: var(--page);
+    border-bottom: 1px solid var(--line);
+  }
+  header {
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  header .theme {
+    margin-left: auto;
+  }
   .explore {
     display: block;
     overflow: auto;

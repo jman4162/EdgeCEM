@@ -14,7 +14,7 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy
 uv run python scripts/validation_report.py    # rewrites docs/validation.md
 uv run edgecem example | uv run edgecem run - --out run --fields    # then: edgecem render run
 cd web && pnpm install && pnpm lint && pnpm test && pnpm build     # viewer, needed by edgecem report
-uv run python scripts/e2e_pages.py && (cd web && pnpm e2e)         # browser tests of the built page
+uv run python scripts/e2e_pages.py && (cd web && EDGECEM=../.venv/bin/edgecem pnpm e2e)    # browser tests
 uv run python scripts/build_gallery.py       # Explore radomes, after a change to the radome model; 1 h
 ```
 

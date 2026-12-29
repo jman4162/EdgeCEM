@@ -1,0 +1,221 @@
+/** What the local app holds: the design, what the planner says of it, and the runs. */
+
+import { create } from 'zustand';
+import { load } from '../data/decode';
+import type { Explore, Run, View } from '../data/types';
+import { type Api, type Job, type Planned, Refusal, type RunRow } from './api';
+import { opening, useChoices } from '../store';
+import type { Problem, Unit } from './design';
+
+export type Page = 'design' | 'runs' | 'run' | 'explore';
+
+interface AppState {
+  api: Api | null;
+  page: Page;
+  workspace: string;
+  problem: Problem | null;
+  unit: Unit;
+  name: string;
+  fields: boolean;
+  /** The verdict on `problem` as it is now; null while the planner works. */
+  planned: Planned | null;
+  /** The last geometry that could be built, to look at while a new one is made. */
+  shown: Planned['meshes'];
+  planError: string | null;
+  wall: View['wall'] | null;
+  runs: RunRow[];
+  jobs: Job[];
+  /** A run was asked for, and the server has not answered yet. */
+  starting: boolean;
+  open: Run | null;
+  explore: Explore | null;
+  /** Fields whose text is not a usable value. The design still holds their last good one. */
+  faults: string[];
+  /** Something the person has to know, with no better place to say it. */
+  trouble: string | null;
+}
+
+export const useApp = create<AppState>(() => ({
+  api: null,
+  page: 'design',
+  workspace: '',
+  problem: null,
+  unit: 'mm',
+  name: 'design-1',
+  fields: true,
+  planned: null,
+  shown: null,
+  planError: null,
+  wall: null,
+  runs: [],
+  jobs: [],
+  starting: false,
+  open: null,
+  explore: null,
+  faults: [],
+  trouble: null,
+}));
+
+const { setState: set, getState: get } = useApp;
+const KEPT = 'edgecem-design';
+const words = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+const api = (): Api => {
+  const { api } = get();
+  if (!api) throw new Error('the app has not started');
+  return api;
+};
+
+/** Runs `work`, and says so on the page if it fails. */
+async function attempt(work: () => Promise<void>): Promise<void> {
+  try {
+    await work();
+    set({ trouble: null });
+  } catch (error) {
+    set({ trouble: words(error) });
+  }
+}
+
+export async function begin(made: Api): Promise<void> {
+  const start = await made.start();
+  let problem = start.capabilities.example_problem;
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(KEPT) ?? 'null') as Problem | null;
+    if (kept?.array && kept.frequencies_hz.length) problem = kept;
+  } catch {
+    // a damaged copy is not worth more than the example
+  }
+  set({ api: made, workspace: start.workspace, runs: start.runs, name: freeName(start.runs) });
+  edit(problem);
+  void follow();
+}
+
+/** The first of stem-1, stem-2 and so on that no run or job has. */
+export function freeName(
+  taken_by: ({ run_id: string } | { job: string })[],
+  stem = 'design',
+): string {
+  const taken = new Set(taken_by.map((r) => ('job' in r ? r.job : r.run_id)));
+  let n = 1;
+  while (taken.has(`${stem}-${n}`)) n++;
+  return `${stem}-${n}`;
+}
+
+export function fault(field: string, wrong: boolean): void {
+  const { faults } = get();
+  if (faults.includes(field) === wrong) return;
+  set({ faults: wrong ? [...faults, field] : faults.filter((f) => f !== field) });
+}
+
+let waiting: ReturnType<typeof setTimeout> | undefined;
+let asked: AbortController | undefined;
+
+/** Changes the design and asks the planner about it. Only the answer to the newest edit counts. */
+export function edit(problem: Problem): void {
+  try {
+    sessionStorage.setItem(KEPT, JSON.stringify(problem));
+  } catch {
+    // private windows may refuse; the design then lasts until the page is closed
+  }
+  asked?.abort();
+  clearTimeout(waiting);
+  const { name, runs, jobs } = get();
+  const used = jobs.some((j) => j.job === name && j.state !== 'running');
+  // an old verdict must not stand beside a new design, nor a new design take a used name
+  set({
+    problem,
+    planned: null,
+    planError: null,
+    name: used ? freeName([...runs, ...jobs], name.replace(/-\d+$/, '')) : name,
+  });
+  const control = new AbortController();
+  asked = control;
+  waiting = setTimeout(() => {
+    const current = (): boolean => asked === control;
+    const layers = problem.radome?.layers;
+    if (layers?.length) {
+      api()
+        .wall(layers, problem.frequencies_hz, control.signal)
+        .then((wall) => current() && set({ wall }))
+        .catch(() => current() && set({ wall: null }));
+    } else set({ wall: null });
+    api()
+      .plan(problem, control.signal)
+      .then((planned) => {
+        // a design that is too large to mesh leaves the last one in the picture
+        if (current()) set({ planned, shown: planned.meshes ?? get().shown, trouble: null });
+      })
+      .catch((error: unknown) => {
+        if (!current() || control.signal.aborted) return;
+        if (error instanceof Refusal && error.code === 0) set({ trouble: words(error) });
+        set({ planError: words(error) });
+      });
+  }, 250);
+}
+
+let following = false;
+let askAgain = false;
+
+/** Asks for the state of running jobs until none is left. */
+export async function follow(): Promise<void> {
+  askAgain = true; // an answer on its way may be older than what the caller wants to see
+  if (following) return;
+  following = true;
+  try {
+    for (;;) {
+      askAgain = false;
+      const { runs, jobs } = await api().runs();
+      set({ runs, jobs });
+      if (askAgain) continue;
+      if (!jobs.some((j) => j.state === 'running')) return;
+      await new Promise((done) => setTimeout(done, 700));
+    }
+  } catch (error) {
+    set({ trouble: words(error) });
+  } finally {
+    following = false;
+  }
+}
+
+/** Whether a run would save its wave: asked for, and possible. */
+export const savesFields = (s: Pick<AppState, 'fields' | 'planned'>): boolean =>
+  s.fields && !s.planned?.fields_refused;
+
+/** Starts solving. Returns the reason when a run of this name is already there. */
+export async function solve(replace: boolean): Promise<string | null> {
+  const { problem, name, planned, faults, starting } = get();
+  if (!problem || !planned?.plan.feasible || faults.length || starting) return null;
+  set({ starting: true });
+  try {
+    const job = await api().begin(name, problem, savesFields(get()), replace);
+    set({ trouble: null, jobs: [...get().jobs.filter((j) => j.job !== name), job] });
+  } catch (error) {
+    if (error instanceof Refusal && error.code === 409) return error.message;
+    set({ trouble: words(error) });
+    return null;
+  } finally {
+    set({ starting: false });
+  }
+  void follow();
+  return null;
+}
+
+export const cancel = (id: string): Promise<void> =>
+  attempt(async () => {
+    await api().cancel(id);
+    await follow();
+  });
+
+export const openRun = (id: string): Promise<void> =>
+  attempt(async () => {
+    const { run } = await load(await api().view(id));
+    if (run) useChoices.getState().set(opening(run.view.scan));
+    set({ open: run, page: 'run' });
+  });
+
+export const saveRun = (id: string): Promise<void> => attempt(() => api().save(id));
+
+export const openExplore = (): Promise<void> =>
+  attempt(async () => {
+    if (!get().explore) set({ explore: (await load(await api().explore())).explore });
+    set({ page: 'explore' });
+  });
