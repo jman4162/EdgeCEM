@@ -9,7 +9,7 @@ Nothing here is V4: no result has been compared with a measurement.
 Targets were set before the code was written. A missed target is marked **missed** and is
 discussed under the tables.
 
-EdgeCEM 0.1.0, Python 3.12.13, numpy 2.5.5, numba 0.68.1, Darwin arm64.
+EdgeCEM 0.2.0, Python 3.12.13, numpy 2.5.5, numba 0.68.1, Darwin arm64.
 
 ## Moment method, scattering
 
