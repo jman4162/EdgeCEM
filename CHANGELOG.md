@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-30)
 
 - `edgecem` command: `example`, `capabilities`, `plan`, `run`, `wall`, `render` and `mcp`, with JSON on
   standard output and an exit code for each kind of outcome.

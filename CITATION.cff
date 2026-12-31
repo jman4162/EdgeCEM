@@ -9,8 +9,8 @@ type: software
 authors:
   - family-names: Hodge
     given-names: John
-version: 0.1.0
-date-released: 2026-12-13
+version: 0.2.0
+date-released: 2026-12-30
 license: MIT
 repository-code: https://github.com/jman4162/EdgeCEM
 url: https://pypi.org/project/edgecem/
